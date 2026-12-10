@@ -56,10 +56,9 @@ impl<T: Sample> Fir<T> {
         // Four independent accumulators break the add dependency chain (≈2–3× faster).
         let (mut a0, mut a1, mut a2, mut a3) =
             (T::default(), T::default(), T::default(), T::default());
-        let hc = h.chunks_exact(4);
-        let tc = self.rtaps.chunks_exact(4);
-        let (hr, tr) = (hc.remainder(), tc.remainder());
-        for (x, t) in hc.zip(tc) {
+        let (hc, hr) = h.as_chunks::<4>();
+        let (tc, tr) = self.rtaps.as_chunks::<4>();
+        for (x, t) in hc.iter().zip(tc) {
             a0 = a0 + x[0] * t[0];
             a1 = a1 + x[1] * t[1];
             a2 = a2 + x[2] * t[2];
