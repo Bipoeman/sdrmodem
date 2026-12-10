@@ -86,6 +86,15 @@ struct Cli {
     #[arg(long = "sx", value_name = "KEY=VALUE")]
     sx: Vec<String>,
 
+    /// GMSK setting for the first channel, repeatable: --gmsk baud=9600 --gmsk scrambler=true
+    /// (keys: baud, deviation, freq_tolerance, scrambler, invert).
+    #[arg(long = "gmsk", value_name = "KEY=VALUE")]
+    gmsk: Vec<String>,
+
+    /// Enable AFC (automatic frequency control) on the first channel.
+    #[arg(long)]
+    afc: bool,
+
     /// KISS TCP port (first channel). Default 8001, then sequential.
     #[arg(long, value_name = "PORT")]
     kiss_port: Option<u16>,
@@ -135,6 +144,29 @@ fn parse_set(s: &str) -> Result<(String, toml::Value)> {
         toml::Value::String(v.to_string())
     };
     Ok((k.trim().to_string(), value))
+}
+
+/// Apply `key=value` overrides to a settings struct via its TOML form. Keys in `strings` are
+/// kept as strings even if they look numeric (e.g. hex sync words).
+fn merge_settings<T>(current: T, kvs: &[String], strings: &[&str]) -> Result<T>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let mut table = toml::Table::try_from(&current).context("settings")?;
+    for kv in kvs {
+        let (k, mut v) = parse_set(kv)?;
+        if strings.contains(&k.as_str()) {
+            v = toml::Value::String(
+                kv.split_once('=')
+                    .map(|x| x.1.trim().to_string())
+                    .unwrap_or_default(),
+            );
+        }
+        table.insert(k, v);
+    }
+    table
+        .try_into()
+        .map_err(|e| anyhow::anyhow!("invalid setting: {e}"))
 }
 
 fn build_profile(cli: &Cli) -> Result<Profile> {
@@ -205,20 +237,30 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
             if ch.mode != Mode::Sx127x {
                 bail!("--sx needs --mode sx127x");
             }
-            let current = ch.sx127x.clone().unwrap_or_default();
-            let mut table = toml::Table::try_from(&current).context("sx127x settings")?;
-            for kv in &cli.sx {
-                let (k, mut v) = parse_set(kv)?;
-                // Sync words like 2DD4 or 0101 must stay strings.
-                if k == "sync_word" {
-                    v = toml::Value::String(kv.split_once('=').unwrap().1.trim().to_string());
-                }
-                table.insert(k, v);
+            ch.sx127x = Some(merge_settings(
+                ch.sx127x.clone().unwrap_or_default(),
+                &cli.sx,
+                &["sync_word"],
+            )?);
+        }
+        if !cli.gmsk.is_empty() {
+            if ch.mode != Mode::Gmsk {
+                bail!("--gmsk needs --mode gmsk");
             }
-            ch.sx127x = Some(table.try_into().context("invalid --sx setting")?);
+            ch.gmsk = Some(merge_settings(
+                ch.gmsk.clone().unwrap_or_default(),
+                &cli.gmsk,
+                &[],
+            )?);
         }
         if ch.mode == Mode::Sx127x && ch.sx127x.is_none() {
             ch.sx127x = Some(Default::default());
+        }
+        if ch.mode == Mode::Gmsk && ch.gmsk.is_none() {
+            ch.gmsk = Some(Default::default());
+        }
+        if cli.afc {
+            ch.afc = true;
         }
         if let Some(p) = cli.kiss_port {
             ch.kiss_port = Some(p);

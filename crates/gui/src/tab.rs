@@ -23,6 +23,10 @@ pub struct Tab {
     chan_text: String,
     chan_text_for: Option<usize>,
     rate_text: String,
+    /// Eye diagram shown for the selected channel.
+    pub scope_on: bool,
+    scope_for: Option<usize>,
+    scope_points: Vec<[f32; 2]>,
 }
 
 /// A small filled status dot (egui's default fonts have no "●" glyph).
@@ -94,6 +98,9 @@ impl Tab {
             chan_text: String::new(),
             chan_text_for: None,
             rate_text,
+            scope_on: false,
+            scope_for: None,
+            scope_points: Vec::new(),
         }
     }
 
@@ -115,6 +122,7 @@ impl Tab {
 
     pub fn start(&mut self, events: &Sender<EngineEvent>, spectrum_cfg: (usize, f64, f32)) {
         self.stop();
+        self.scope_for = None;
         self.error = None;
         let mut cfg = self.cfg.clone();
         if cfg.name.is_none() {
@@ -169,6 +177,20 @@ impl Tab {
         if let Some(h) = &self.handle {
             h.taps.spectrum_enabled.store(visible, Ordering::Relaxed);
             self.status = h.taps.status.lock().unwrap().clone();
+            let want = if self.scope_on && visible {
+                self.selected
+            } else {
+                None
+            };
+            if want != self.scope_for {
+                h.send(EngineCmd::SetScope(want));
+                self.scope_for = want;
+                self.scope_points.clear();
+            }
+            if want.is_some() {
+                self.scope_points
+                    .clone_from(&h.taps.scope.lock().unwrap().points);
+            }
             if visible {
                 let frame = h.taps.spectrum.lock().unwrap().clone();
                 self.spectrum.update(ctx, &frame);
@@ -375,6 +397,41 @@ impl Tab {
             .show(ui, |ui| {
                 self.channels_ui(ui);
             });
+        egui::CollapsingHeader::new(RichText::new("Scope").strong())
+            .default_open(false)
+            .show(ui, |ui| self.scope_ui(ui));
+    }
+
+    /// Eye diagram of the selected channel.
+    pub fn scope_ui(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.scope_on, "Show eye diagram of the selected channel")
+            .on_hover_text("Demodulator output folded on the recovered symbol clock. A wide-open eye = clean signal");
+        if !self.scope_on {
+            return;
+        }
+        let w = ui.available_width().clamp(160.0, 400.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, w * 0.6), egui::Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, egui::CornerRadius::ZERO, Color32::from_gray(10));
+        let grid = egui::Stroke::new(1.0, Color32::from_gray(45));
+        p.line_segment([rect.left_center(), rect.right_center()], grid);
+        p.line_segment([rect.center_top(), rect.center_bottom()], grid);
+        if self.scope_points.is_empty() {
+            p.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "no data (DCD?)",
+                egui::FontId::proportional(12.0),
+                Color32::GRAY,
+            );
+            return;
+        }
+        let col = Color32::from_rgba_unmultiplied(120, 220, 255, 60);
+        for &[x, y] in &self.scope_points {
+            let px = rect.left() + x.clamp(0.0, 1.0) * rect.width();
+            let py = rect.center().y - (y / 1.5).clamp(-1.0, 1.0) * rect.height() * 0.5;
+            p.circle_filled(egui::pos2(px, py), 1.0, col);
+        }
     }
 
     fn params_ui(&mut self, ui: &mut egui::Ui) {
@@ -461,10 +518,28 @@ impl Tab {
                                     RichText::new(format!("{} ok · {} bad", s.frames, s.bad_fcs))
                                         .weak(),
                                 )
-                                .on_hover_text(
-                                    "Frames decoded / frames that failed the CRC (dropped)",
-                                );
+                                .on_hover_text(format!(
+                                    "Frames decoded / candidates that failed CRC or FEC (dropped)\n\
+                                     AX.25 {} · FX.25 {} · IL2P {} · raw {}\n\
+                                     FEC-corrected symbols {} · duplicates removed {}",
+                                    s.decode.hdlc, s.decode.fx25, s.decode.il2p, s.decode.raw,
+                                    s.decode.corrected, s.decode.duplicates
+                                ));
                             });
+                            if s.freq_offset.abs() >= 50.0 || s.afc_shift != 0.0 {
+                                let afc = if s.afc_shift != 0.0 {
+                                    format!(" · AFC {:+.0} Hz", s.afc_shift)
+                                } else {
+                                    String::new()
+                                };
+                                ui.label(
+                                    RichText::new(format!("offset {:+.0} Hz{afc}", s.freq_offset))
+                                        .weak(),
+                                )
+                                .on_hover_text(
+                                    "Measured carrier offset relative to the channel (while DCD)",
+                                );
+                            }
                             let lvl = ((s.level_db + 80.0) / 80.0).clamp(0.0, 1.0);
                             ui.add(
                                 egui::ProgressBar::new(lvl)
@@ -588,6 +663,32 @@ impl Tab {
                 .on_hover_text("Change while stopped");
                 ui.end_row();
             });
+            ui.add_enabled_ui(!running, |ui| {
+                let ch = &mut self.cfg.channels[i];
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut ch.afc, "AFC").on_hover_text(
+                        "Follow the measured carrier offset (FM modes). Change while stopped",
+                    );
+                    ui.add_enabled(
+                        ch.afc,
+                        egui::DragValue::new(&mut ch.afc_range)
+                            .range(100.0..=50_000.0)
+                            .prefix("±")
+                            .suffix(" Hz"),
+                    )
+                    .on_hover_text("Maximum AFC pull from the set frequency");
+                });
+            });
+            if self.cfg.channels[i].mode == Mode::Gmsk {
+                ui.add_enabled_ui(!running, |ui| {
+                    gmsk_editor(
+                        ui,
+                        self.cfg.channels[i]
+                            .gmsk
+                            .get_or_insert_with(Default::default),
+                    )
+                });
+            }
             if self.cfg.channels[i].mode == Mode::Sx127x {
                 ui.add_enabled_ui(!running, |ui| {
                     sx127x_editor(
@@ -600,6 +701,59 @@ impl Tab {
             }
         }
     }
+}
+
+/// GMSK / GFSK channel settings.
+fn gmsk_editor(ui: &mut egui::Ui, g: &mut config::GmskConfig) {
+    ui.label(RichText::new("GMSK settings").weak());
+    egui::Grid::new("gmsk")
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Baud");
+            ui.add(
+                egui::DragValue::new(&mut g.baud)
+                    .range(300.0..=100_000.0)
+                    .speed(100.0),
+            );
+            ui.end_row();
+            ui.label("Deviation");
+            let mut auto = g.deviation.is_none();
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut auto, "baud/4")
+                    .on_hover_text("MSK: modulation index 0.5")
+                    .changed()
+                {
+                    g.deviation = if auto { None } else { Some(g.baud / 4.0) };
+                }
+                if let Some(d) = &mut g.deviation {
+                    ui.add(
+                        egui::DragValue::new(d)
+                            .range(100.0..=50_000.0)
+                            .suffix(" Hz")
+                            .speed(50.0),
+                    );
+                }
+            });
+            ui.end_row();
+            ui.label("Freq. tolerance");
+            ui.add(
+                egui::DragValue::new(&mut g.freq_tolerance)
+                    .range(0.0..=50_000.0)
+                    .suffix(" Hz")
+                    .speed(100.0),
+            )
+            .on_hover_text("Residual Doppler / crystal error; widens the channel filter");
+            ui.end_row();
+            ui.label("G3RUH scrambler");
+            ui.checkbox(&mut g.scrambler, "")
+                .on_hover_text("Most amateur GMSK satellites use G3RUH scrambling");
+            ui.end_row();
+            ui.label("Invert");
+            ui.checkbox(&mut g.invert, "");
+            ui.end_row();
+        });
 }
 
 /// SX127x packet settings (mirrors the chip registers).

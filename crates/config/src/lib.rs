@@ -207,6 +207,16 @@ pub struct ChannelConfig {
     /// Settings for `mode = "gmsk"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gmsk: Option<GmskConfig>,
+    /// Automatic frequency control: follow the measured carrier offset (FM modes).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub afc: bool,
+    /// Maximum AFC pull from the configured frequency, Hz.
+    #[serde(default = "default_afc_range")]
+    pub afc_range: f64,
+}
+
+fn default_afc_range() -> f64 {
+    5_000.0
 }
 
 /// SX127x FSK packet-engine settings, mirroring the chip's registers.
@@ -331,6 +341,8 @@ impl ChannelConfig {
             enabled: true,
             sx127x: (mode == Mode::Sx127x).then(Sx127xConfig::default),
             gmsk: (mode == Mode::Gmsk).then(GmskConfig::default),
+            afc: false,
+            afc_range: default_afc_range(),
         }
     }
 

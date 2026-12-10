@@ -19,6 +19,39 @@ pub trait AudioDemodulator: Send {
     fn dcd(&self) -> bool {
         false
     }
+    /// Start/stop collecting eye-diagram points.
+    fn set_scope(&mut self, _on: bool) {}
+    /// Move collected eye-diagram points ([position 0..1, value ≈ -1..1]) into `out`.
+    fn drain_scope(&mut self, _out: &mut Vec<[f32; 2]>) {}
+}
+
+/// Bounded collector for eye-diagram points.
+#[derive(Default)]
+pub struct ScopeBuf {
+    pub on: bool,
+    pts: Vec<[f32; 2]>,
+}
+
+impl ScopeBuf {
+    const MAX: usize = 8192;
+
+    #[inline]
+    pub fn push(&mut self, x: f32, y: f32) {
+        if self.on && self.pts.len() < Self::MAX {
+            self.pts.push([x, y]);
+        }
+    }
+
+    pub fn drain(&mut self, out: &mut Vec<[f32; 2]>) {
+        out.append(&mut self.pts);
+    }
+
+    pub fn set(&mut self, on: bool) {
+        self.on = on;
+        if !on {
+            self.pts.clear();
+        }
+    }
 }
 
 /// A modulator producing real (audio) samples from line bits.

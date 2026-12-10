@@ -107,8 +107,10 @@ impl<T: Sample> MultiStageDecimator<T> {
             let last = i + 1 == n_stages;
             // Stopband edge: last stage must reach Nyquist of its output; earlier stages only
             // have to protect the final passband from aliasing.
+            // The last stage is the channel filter: its stopband starts just above the
+            // passband (not at Nyquist), so wideband noise does not reach the demodulator.
             let stop = if last {
-                out_rate / 2.0
+                (passband_hz * 1.25).min(out_rate / 2.0)
             } else {
                 out_rate - passband_hz
             };
@@ -217,7 +219,7 @@ mod tests {
         assert!(
             d.stage_info()
                 .iter()
-                .all(|&(m, taps)| m <= 16 && taps < 400),
+                .all(|&(m, taps)| m <= 16 && taps < 600),
             "{:?}",
             d.stage_info()
         );

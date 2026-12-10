@@ -41,6 +41,8 @@ pub enum EngineCmd {
         fps: f64,
         averaging: f32,
     },
+    /// Collect eye-diagram points for one channel (None = off).
+    SetScope(Option<usize>),
     /// Reply with the device's current configuration (for saving profiles).
     GetConfig(Sender<DeviceConfig>),
     Stop,
@@ -92,6 +94,11 @@ pub struct ChannelStatus {
     pub in_band: bool,
     /// Rate of the demodulated audio (for the audio tap).
     pub audio_rate: f64,
+    /// Measured carrier offset (Hz) relative to the channel frequency.
+    pub freq_offset: f64,
+    /// AFC correction currently applied (Hz).
+    pub afc_shift: f64,
+    pub decode: channel::DecodeStats,
 }
 
 #[derive(Clone, Debug)]
@@ -135,10 +142,20 @@ impl Default for DeviceStatus {
     }
 }
 
+/// Recent eye-diagram points of the scoped channel.
+#[derive(Clone, Debug, Default)]
+pub struct ScopeFrame {
+    pub seq: u64,
+    pub channel: Option<usize>,
+    /// [position within the symbol 0..1 (sampling instant at 0.5), value ≈ -1..1]
+    pub points: Vec<[f32; 2]>,
+}
+
 /// Latest-value display taps shared with front-ends.
 #[derive(Default)]
 pub struct DeviceTaps {
     pub spectrum: Mutex<SpectrumFrame>,
+    pub scope: Mutex<ScopeFrame>,
     pub status: Mutex<DeviceStatus>,
     /// Spectrum is only computed while someone is looking.
     pub spectrum_enabled: AtomicBool,

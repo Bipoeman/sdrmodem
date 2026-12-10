@@ -27,6 +27,8 @@ const FILE_BLOCK: usize = 16_384;
 
 struct ChannelSlot {
     cfg: ChannelConfig,
+    /// AFC correction added to `freq` (Hz).
+    afc_shift: f64,
     /// Absolute channel frequency (IQ sources); `center + offset` when only an offset is set.
     freq: f64,
     rx: ChannelRx,
@@ -47,6 +49,8 @@ pub struct DeviceRunner {
     taps: Arc<DeviceTaps>,
     spectrum: Option<SpectrumAnalyzer>,
     spectrum_cfg: (usize, f64, f32),
+    scope_channel: Option<usize>,
+    scope_buf: Vec<[f32; 2]>,
     cmd_tx: Sender<EngineCmd>,
     cmd_rx: Receiver<EngineCmd>,
 }
@@ -197,6 +201,8 @@ impl DeviceRunner {
             taps: Arc::new(DeviceTaps::default()),
             spectrum: None,
             spectrum_cfg: (2048, 25.0, 0.6),
+            scope_channel: None,
+            scope_buf: Vec::new(),
             cmd_tx,
             cmd_rx,
         };
@@ -280,6 +286,7 @@ impl DeviceRunner {
         let in_band = self.in_band(freq);
         self.channels.push(ChannelSlot {
             cfg: c,
+            afc_shift: 0.0,
             freq,
             rx,
             kiss,
@@ -419,6 +426,9 @@ impl DeviceRunner {
                     dcd: c.rx.dcd(),
                     in_band: c.in_band,
                     audio_rate: c.rx.audio_rate(),
+                    freq_offset: c.rx.freq_offset(),
+                    afc_shift: c.afc_shift,
+                    decode: c.rx.stats(),
                 })
                 .collect(),
         };
@@ -430,7 +440,7 @@ impl DeviceRunner {
         let rate = self.info.sample_rate;
         let iq = self.info.kind == StreamKind::Iq;
         for c in &mut self.channels {
-            c.rx.set_offset(c.freq - center);
+            c.rx.set_offset(c.freq + c.afc_shift - center);
             c.in_band = !iq || (c.freq - center).abs() < rate / 2.0;
         }
     }
@@ -483,6 +493,7 @@ impl DeviceRunner {
                 let rate = self.info.sample_rate;
                 if let Some(c) = self.channels.get_mut(channel) {
                     c.freq = freq;
+                    c.afc_shift = 0.0;
                     c.rx.set_offset(freq - center);
                     c.in_band = (freq - center).abs() < rate / 2.0;
                 }
@@ -493,6 +504,9 @@ impl DeviceRunner {
                 }
             }
             EngineCmd::RemoveChannel(i) => {
+                if self.scope_channel == Some(i) {
+                    self.scope_channel = None;
+                }
                 if i < self.channels.len() {
                     let c = self.channels.remove(i);
                     c.kiss.shutdown();
@@ -515,6 +529,18 @@ impl DeviceRunner {
             } => {
                 self.spectrum_cfg = (fft_size, fps, averaging);
                 self.spectrum = None; // rebuilt lazily
+            }
+            EngineCmd::SetScope(ch) => {
+                for c in &mut self.channels {
+                    c.rx.set_scope(false);
+                }
+                self.scope_channel = ch.filter(|&i| i < self.channels.len());
+                if let Some(i) = self.scope_channel {
+                    self.channels[i].rx.set_scope(true);
+                }
+                let mut sc = self.taps.scope.lock().unwrap();
+                sc.channel = self.scope_channel;
+                sc.points.clear();
             }
             EngineCmd::GetConfig(reply) => {
                 let _ = reply.send(self.current_config());
@@ -623,6 +649,8 @@ impl DeviceRunner {
 
             if n > 0 {
                 self.process_block(&buf, &mut frames, &events);
+                self.afc_step();
+                self.scope_step();
             }
 
             if self.taps.spectrum_enabled.load(Ordering::Relaxed) && n > 0 {
@@ -691,6 +719,40 @@ impl DeviceRunner {
                 seconds = format!("{secs:.1}"), "channel finished");
         }
         Ok(stats)
+    }
+
+    /// Publish the newest eye-diagram points (keep the last few thousand).
+    fn scope_step(&mut self) {
+        let Some(i) = self.scope_channel else { return };
+        self.scope_buf.clear();
+        self.channels[i].rx.drain_scope(&mut self.scope_buf);
+        if self.scope_buf.is_empty() {
+            return;
+        }
+        const KEEP: usize = 6000;
+        let mut sc = self.taps.scope.lock().unwrap();
+        sc.points.extend_from_slice(&self.scope_buf);
+        let excess = sc.points.len().saturating_sub(KEEP);
+        sc.points.drain(..excess);
+        sc.seq += 1;
+    }
+
+    /// Nudge AFC-enabled channels toward their measured carrier offset (only while DCD).
+    fn afc_step(&mut self) {
+        let center = self.center();
+        for c in &mut self.channels {
+            if !c.cfg.afc || !c.rx.dcd() || self.info.kind != StreamKind::Iq {
+                continue;
+            }
+            // The measured offset is relative to the current (already shifted) channel.
+            let err = c.rx.freq_offset();
+            if err.abs() < 50.0 {
+                continue;
+            }
+            let range = c.cfg.afc_range.abs();
+            c.afc_shift = (c.afc_shift + 0.25 * err).clamp(-range, range);
+            c.rx.set_offset(c.freq + c.afc_shift - center);
+        }
     }
 
     fn process_block(
@@ -943,6 +1005,32 @@ mod tests {
             })
             .collect();
         assert_eq!(got, sent);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn afc_follows_offset_carrier() {
+        let path = std::env::temp_dir().join(format!("sdrmodem-afc-{}.cf32", std::process::id()));
+        write_cf32(&path, &fm_afsk_iq(27_500.0, 12));
+        let mut dev = DeviceConfig::new(DeviceKind::File);
+        dev.input = Some(path.clone());
+        dev.sample_rate = Some(240_000.0);
+        dev.center_freq = Some(144_000_000.0);
+        let mut ch = ChannelConfig::new(Mode::Afsk1200);
+        ch.freq = Some(144_025_000.0); // 2.5 kHz below the signal
+        ch.afc = true;
+        dev.channels.push(ch);
+        let runner = DeviceRunner::new(&dev).unwrap();
+        let taps = runner.taps();
+        let stats = runner
+            .spawn(Arc::new(AtomicBool::new(false)), None)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(stats.channels[0].1, 12);
+        let st = taps.status.lock().unwrap();
+        let shift = st.channels[0].afc_shift;
+        assert!((shift - 2_500.0).abs() < 400.0, "AFC shift {shift}");
         std::fs::remove_file(path).ok();
     }
 }

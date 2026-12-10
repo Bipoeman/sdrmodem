@@ -264,10 +264,10 @@ impl ChannelRx {
                 deviation: dev,
                 invert,
             };
-            let t = if cfg.mode == Mode::Sx127x {
-                FskTuning::burst()
-            } else {
-                FskTuning::g3ruh()
+            let t = match cfg.mode {
+                Mode::Sx127x => FskTuning::burst(),
+                Mode::Gmsk => FskTuning::satellite(),
+                _ => FskTuning::g3ruh(),
             };
             Box::new(FskDemod::with_tuning(rate, p, t))
         };
@@ -357,6 +357,14 @@ impl ChannelRx {
             .as_ref()
             .map(|fe| -fe.nco.freq() * fe.in_rate)
             .unwrap_or(0.0)
+    }
+
+    pub fn set_scope(&mut self, on: bool) {
+        self.demod.set_scope(on);
+    }
+
+    pub fn drain_scope(&mut self, out: &mut Vec<[f32; 2]>) {
+        self.demod.drain_scope(out);
     }
 
     pub fn set_audio_tap(&mut self, tap: Option<rtrb::Producer<f32>>) {
@@ -614,6 +622,78 @@ pub(crate) mod tests {
         let mirrored: Vec<C32> = iq.iter().map(|x| x.conj()).collect();
         let mut ch = ChannelRx::for_iq(&ChannelConfig::new(Mode::Afsk300), fs, -dial);
         assert_eq!(decode(&mut ch, &mirrored), 0);
+    }
+
+    #[test]
+    fn gmsk_9600_scrambled_iq() {
+        use framing::scrambler::G3ruhScrambler;
+        use modem::fsk::{FskMod, FskParams};
+        let fs = 240_000.0;
+        let baud = 9600.0;
+        let mut line = Vec::new();
+        let mut enc = HdlcEncoder::new();
+        for i in 0..6 {
+            enc.encode(
+                &build_ui("SAT1", "CQ", &[], format!("GMSK telemetry {i}").as_bytes()),
+                40,
+                4,
+                &mut line,
+            );
+        }
+        let mut scr = G3ruhScrambler::default();
+        let bits: Vec<u8> = line.iter().map(|&b| scr.bit(b)).collect();
+        let mut freq = Vec::new();
+        FskMod::new(
+            fs,
+            FskParams {
+                bitrate: baud,
+                deviation: baud / 4.0,
+                invert: false,
+            },
+            Some(0.5),
+        )
+        .modulate(&bits, &mut freq);
+        let offset = 30_000.0 + 3_000.0; // channel + residual Doppler
+        let mut phase = 0.0f64;
+        let mut seed = 9u32;
+        // 50 ms of noise only before the burst (no squelch on an SDR).
+        let freq: Vec<f32> = std::iter::repeat_n(f32::NAN, 12_000).chain(freq).collect();
+        let iq: Vec<C32> = freq
+            .iter()
+            .map(|&f| {
+                if f.is_nan() {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let a = (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5;
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let b = (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5;
+                    return C32::new(a * 0.3, b * 0.3);
+                }
+                phase += std::f64::consts::TAU * (f as f64 + offset) / fs;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let n = ((seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * 0.3;
+                C32::new(phase.cos() as f32 + n, phase.sin() as f32 - n)
+            })
+            .collect();
+        let mut cfg = ChannelConfig::new(Mode::Gmsk);
+        cfg.gmsk = Some(config::GmskConfig {
+            baud,
+            ..Default::default()
+        });
+        let mut ch = ChannelRx::for_iq(&cfg, fs, 30_000.0);
+        let mut frames = Vec::new();
+        for chunk in iq.chunks(10_000) {
+            ch.process_iq(chunk, &mut frames);
+        }
+        let got: Vec<String> = frames
+            .iter()
+            .map(|f| String::from_utf8_lossy(&f.data[16..]).to_string())
+            .collect();
+        assert_eq!(got.len(), 6, "{got:?}");
+        assert!(
+            (ch.freq_offset() - 3_000.0).abs() < 500.0,
+            "offset {}",
+            ch.freq_offset()
+        );
     }
 
     #[test]

@@ -35,6 +35,12 @@ impl SymbolPll {
     }
 
     /// True when crossings consistently land near the expected place (carrier/data detect).
+    /// Position within the symbol period, 0..1, with the sampling instant at 0.5 and expected
+    /// zero crossings at 0/1 (for eye diagrams).
+    pub fn eye_position(&self) -> f32 {
+        ((self.phase as f64 / 4_294_967_296.0 + 1.0) % 1.0) as f32
+    }
+
     pub fn locked(&self) -> bool {
         self.jitter < 0.35
     }

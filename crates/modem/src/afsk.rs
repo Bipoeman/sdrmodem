@@ -12,7 +12,7 @@ use dsp::nco::Nco;
 use dsp::C32;
 
 use crate::pll::SymbolPll;
-use crate::{AudioDemodulator, AudioModulator, SoftBit};
+use crate::{AudioDemodulator, AudioModulator, ScopeBuf, SoftBit};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AfskParams {
@@ -86,6 +86,7 @@ pub struct AfskDemod {
     mark_agc: PeakValleyAgc,
     space_agc: PeakValleyAgc,
     pll: SymbolPll,
+    scope: ScopeBuf,
 }
 
 impl AfskDemod {
@@ -130,6 +131,7 @@ impl AfskDemod {
             mark_agc: PeakValleyAgc::new(attack, decay),
             space_agc: PeakValleyAgc::new(attack, decay),
             pll,
+            scope: ScopeBuf::default(),
         }
     }
 
@@ -162,9 +164,18 @@ impl AudioDemodulator for AfskDemod {
         self.pll.locked()
     }
 
+    fn set_scope(&mut self, on: bool) {
+        self.scope.set(on);
+    }
+
+    fn drain_scope(&mut self, out: &mut Vec<[f32; 2]>) {
+        self.scope.drain(out);
+    }
+
     fn process(&mut self, audio: &[f32], out: &mut Vec<SoftBit>) {
         for &x in audio {
             let d = self.discriminate(x);
+            self.scope.push(self.pll.eye_position(), d);
             if let Some(v) = self.pll.step(d) {
                 out.push(v);
             }

@@ -12,7 +12,7 @@ use dsp::fir::Fir;
 use dsp::resample::Interpolator;
 
 use crate::pll::SymbolPll;
-use crate::{AudioDemodulator, AudioModulator, SoftBit};
+use crate::{AudioDemodulator, AudioModulator, ScopeBuf, SoftBit};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FskParams {
@@ -51,6 +51,15 @@ impl FskTuning {
         }
     }
 
+    /// Satellites / bursty GMSK: G3RUH filtering and loop, but a ~50-bit threshold decay so a
+    /// burst after noise is acquired within its preamble.
+    pub fn satellite() -> Self {
+        Self {
+            decay_per_bit: 1.0 / 50.0,
+            ..Self::g3ruh()
+        }
+    }
+
     /// Bursty transmitters with noise between packets (SX127x and similar).
     pub fn burst() -> Self {
         Self {
@@ -75,6 +84,7 @@ pub struct FskDemod {
     decay: f32,
     pll: SymbolPll,
     sign: f32,
+    scope: ScopeBuf,
 }
 
 impl FskDemod {
@@ -106,6 +116,7 @@ impl FskDemod {
             decay: per_sample(t.decay_per_bit),
             pll,
             sign: if p.invert { -1.0 } else { 1.0 },
+            scope: ScopeBuf::default(),
         }
     }
 }
@@ -117,6 +128,14 @@ impl AudioDemodulator for FskDemod {
 
     fn dcd(&self) -> bool {
         self.pll.locked()
+    }
+
+    fn set_scope(&mut self, on: bool) {
+        self.scope.set(on);
+    }
+
+    fn drain_scope(&mut self, out: &mut Vec<[f32; 2]>) {
+        self.scope.drain(out);
     }
 
     fn process(&mut self, input: &[f32], out: &mut Vec<SoftBit>) {
@@ -137,6 +156,10 @@ impl AudioDemodulator for FskDemod {
             };
             self.valley += a * (y - self.valley);
             let d = self.sign * (y - 0.5 * (self.peak + self.valley));
+            if self.scope.on {
+                let half = 0.5 * (self.peak - self.valley).max(1e-9);
+                self.scope.push(self.pll.eye_position(), d / half);
+            }
             if let Some(v) = self.pll.step(d) {
                 out.push(v);
             }

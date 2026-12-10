@@ -67,7 +67,7 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [x] Parallel decoders per channel (HDLC + FX.25 + IL2P) with de-duplication
 - [ ] Multiple slicers / demodulator variants per channel (Dire Wolf "+" style)
 - [x] Carrier-offset measurement per FM channel
-- [ ] AFC: steer the channel NCO from the measured offset (optional per channel)
+- [x] AFC: steer the channel NCO from the measured offset (`afc = true`, `afc_range`; CLI `--afc`; GUI checkbox)
 - [x] AFSK variants: 300 baud HF (via USB front end), V.23
 - [ ] AFSK 600 / 2400 (need a reference for the tone plan SoundModem uses)
 - [x] G3RUH/K9NG FSK 4800 / 9600 / 19200 (scrambler, clock recovery) — matches Dire Wolf on gen_packets references
@@ -76,8 +76,9 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [x] FX.25 RX (Reed-Solomon, correlation tags) — interoperates with Dire Wolf
 - [x] IL2P RX (both polarities, header types 0/1) — interoperates with Dire Wolf
 - [ ] Optional bit-error recovery (fix-bits / Chase), off by default
-- [ ] Eye diagram scope
-- [ ] Loopback test harness: channel model (AWGN, freq/clock offset) + PER vs Eb/N0 regression in CI
+- [x] Eye diagram scope (selected channel, GUI sidebar → Scope)
+- [x] Loopback test harness: AWGN + 1.2 kHz carrier + 50 ppm clock offset, PER vs Eb/N0 floors in CI (`--test per`)
+- [ ] Sensitivity: limiter-discriminator GMSK/G3RUH need ~18–20 dB Eb/N0 for 50 % PER vs ~12–13 dB theoretical → coherent / matched-filter GMSK demodulator
 - [x] Reference recordings via `scripts/gen-reference.sh` (Dire Wolf gen_packets) + `atest` baselines; regression test `--test genref`
 - **Done when:** APRS 1200 + 9600 packet + a GMSK satellite recording decode simultaneously in one tab.
 
