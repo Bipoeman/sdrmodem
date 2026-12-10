@@ -300,15 +300,41 @@ fn run(cli: Cli) -> Result<()> {
         list_devices();
         return Ok(());
     }
+    if !cli.headless && !cli.print_profile {
+        return run_gui(&cli);
+    }
     let profile = build_profile(&cli)?;
     if cli.print_profile {
         print!("{}", profile.to_toml());
         return Ok(());
     }
-    if !cli.headless {
-        bail!("the GUI is not available in this build yet; run with --headless");
-    }
     run_headless(&cli, profile)
+}
+
+fn run_gui(cli: &Cli) -> Result<()> {
+    // With -c or one-off flags the GUI opens those devices; otherwise it starts empty.
+    let one_off = cli.device.is_some() || cli.input.is_some();
+    let initial = if cli.config.is_some() || one_off {
+        let profile = build_profile(cli)?;
+        let name = match &cli.config {
+            Some(c)
+                if !c.contains('/')
+                    && !c.contains(std::path::MAIN_SEPARATOR)
+                    && !c.ends_with(".toml") =>
+            {
+                c.clone()
+            }
+            Some(c) => std::path::Path::new(c)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "default".into()),
+            None => "default".into(),
+        };
+        Some(gui::InitialProfile { name, profile })
+    } else {
+        None
+    };
+    gui::run(initial)
 }
 
 fn run_headless(cli: &Cli, mut profile: Profile) -> Result<()> {

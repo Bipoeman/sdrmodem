@@ -18,7 +18,7 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/example/sdrmodem"
-rust-version = "1.80"
+rust-version = "1.95"
 
 [workspace.dependencies]
 dsp = { path = "crates/dsp", package = "sdrmodem-dsp" }
@@ -49,6 +49,8 @@ rand = "0.8"
 libloading = "0.8"
 rtrb = "0.4"
 rustfft = "6"
+eframe = "0.36"
+cpal = "0.18"
 
 [profile.release]
 opt-level = 3

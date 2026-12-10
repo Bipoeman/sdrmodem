@@ -108,11 +108,13 @@ impl HdlcDeframer {
             return None;
         }
         let n = self.bits.len() - 7;
-        if n % 8 != 0 || n / 8 < self.min_bytes {
+        if !n.is_multiple_of(8) || n / 8 < self.min_bytes {
             return None;
         }
         let bytes: Vec<u8> = self.bits[..n]
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|c| {
                 c.iter()
                     .enumerate()

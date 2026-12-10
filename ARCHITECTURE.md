@@ -104,8 +104,8 @@ FFT (rustfft) with windowing + averaging for spectrum, SNR estimator.
 | Ring buffers | `rtrb` / `triple_buffer` | |
 | CLI / config | `clap`, `serde` + `toml`, `directories` | |
 | Logging | `tracing` | |
-| Airspy | libairspy via own `-sys` bindings (bindgen) | pure-Rust `rs_spy` considered later |
-| RTL-SDR | librtlsdr via `-sys` bindings | pure-Rust `rtl-sdr-rs` considered later |
+| Airspy | libairspy, loaded at runtime (`libloading`), hand-written FFI table | builds/runs without the library; pure-Rust `rs_spy` considered later |
+| RTL-SDR | librtlsdr, loaded at runtime (`libloading`) | pure-Rust `rtl-sdr-rs` considered later |
 | Pluto | `industrial-io` (libiio) | |
 | Fallback | `soapysdr` behind cargo feature | |
 | Reed-Solomon | own impl or `reed-solomon` crate (FX.25 uses CCSDS-like RS(255,239) etc.) | verify parameters vs Dire Wolf |

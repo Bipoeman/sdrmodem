@@ -1,0 +1,662 @@
+//! One tab = one SDR (or file): its config, running engine handle, views and sidebar.
+
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+
+use config::{ChannelConfig, DeviceConfig, DeviceKind, Mode};
+use device::{DeviceListing, ParamDesc, ParamKind, ParamValue};
+use eframe::egui::{self, Color32, RichText};
+use engine::{DeviceHandle, DeviceRunner, DeviceStatus, EngineCmd, EngineEvent};
+
+use crate::spectrum::{format_freq, SpecAction, SpectrumView};
+
+pub struct Tab {
+    pub cfg: DeviceConfig,
+    pub handle: Option<DeviceHandle>,
+    pub status: DeviceStatus,
+    pub spectrum: SpectrumView,
+    pub selected: Option<usize>,
+    pub error: Option<String>,
+    // Text buffers for frequency fields.
+    center_text: String,
+    chan_text: String,
+    chan_text_for: Option<usize>,
+    rate_text: String,
+}
+
+/// A small filled status dot (egui's default fonts have no "●" glyph).
+pub fn dot(ui: &mut egui::Ui, color: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.0, color);
+    resp
+}
+
+/// Parse a frequency typed by a user. Bare numbers below 100 000 are taken as MHz.
+pub fn parse_user_freq(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let v = config::parse_freq(s)?;
+    let has_suffix = s.ends_with(|c: char| c.is_ascii_alphabetic());
+    Some(if !has_suffix && v < 100_000.0 {
+        v * 1e6
+    } else {
+        v
+    })
+}
+
+fn param_to_toml(v: &ParamValue) -> toml::Value {
+    match v {
+        ParamValue::Bool(b) => toml::Value::Boolean(*b),
+        ParamValue::Int(i) => toml::Value::Integer(*i),
+        ParamValue::Float(f) => toml::Value::Float(*f),
+        ParamValue::Text(s) => toml::Value::String(s.clone()),
+    }
+}
+
+pub fn kind_label(k: DeviceKind) -> &'static str {
+    match k {
+        DeviceKind::File => "File",
+        DeviceKind::Rtlsdr => "RTL-SDR",
+        DeviceKind::Airspy => "Airspy",
+        DeviceKind::Pluto => "Pluto",
+    }
+}
+
+impl Tab {
+    pub fn new(mut cfg: DeviceConfig) -> Self {
+        if cfg.kind != DeviceKind::File && cfg.center_freq.is_none() {
+            cfg.center_freq = Some(144_800_000.0);
+        }
+        if cfg.channels.is_empty() {
+            let mut ch = ChannelConfig::new(Mode::Afsk1200);
+            if cfg.kind != DeviceKind::File {
+                ch.freq = Some(144_390_000.0);
+            }
+            cfg.channels.push(ch);
+        }
+        if cfg.kind == DeviceKind::File {
+            // Files play in real time in the GUI so the waterfall is watchable.
+            cfg.realtime = true;
+        }
+        let center_text = cfg
+            .center_freq
+            .map(|f| format!("{:.6}", f / 1e6))
+            .unwrap_or_default();
+        let rate_text = cfg.sample_rate.map(|r| format!("{r}")).unwrap_or_default();
+        Self {
+            cfg,
+            handle: None,
+            status: DeviceStatus::default(),
+            spectrum: SpectrumView::default(),
+            selected: Some(0),
+            error: None,
+            center_text,
+            chan_text: String::new(),
+            chan_text_for: None,
+            rate_text,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let name = self
+            .cfg
+            .name
+            .clone()
+            .unwrap_or_else(|| kind_label(self.cfg.kind).to_string());
+        match (self.cfg.kind, self.cfg.center_freq) {
+            (DeviceKind::File, _) | (_, None) => name,
+            (_, Some(f)) => format!("{name} · {:.3}", f / 1e6),
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.handle.as_ref().is_some_and(|h| !h.is_finished())
+    }
+
+    pub fn start(&mut self, events: &Sender<EngineEvent>, spectrum_cfg: (usize, f64, f32)) {
+        self.stop();
+        self.error = None;
+        let mut cfg = self.cfg.clone();
+        if cfg.name.is_none() {
+            cfg.name = Some(kind_label(cfg.kind).to_lowercase());
+        }
+        match DeviceRunner::new(&cfg) {
+            Ok(r) => {
+                let tx = r.sender();
+                let _ = tx.send(EngineCmd::SetSpectrum {
+                    fft_size: spectrum_cfg.0,
+                    fps: spectrum_cfg.1,
+                    averaging: spectrum_cfg.2,
+                });
+                // Remember auto-assigned KISS ports so the profile keeps them.
+                for (c, (_, addr)) in self
+                    .cfg
+                    .channels
+                    .iter_mut()
+                    .filter(|c| c.enabled)
+                    .zip(r.kiss_addrs())
+                {
+                    c.kiss_port = Some(addr.port());
+                }
+                match r.spawn(
+                    Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    Some(events.clone()),
+                ) {
+                    Ok(h) => self.handle = Some(h),
+                    Err(e) => self.error = Some(format!("{e:#}")),
+                }
+            }
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(h) = self.handle.take() {
+            if let Err(e) = h.stop() {
+                self.error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    pub fn send(&self, cmd: EngineCmd) {
+        if let Some(h) = &self.handle {
+            h.send(cmd);
+        }
+    }
+
+    /// Pull the latest status/spectrum from the engine.
+    pub fn poll(&mut self, ctx: &egui::Context, visible: bool) {
+        if let Some(h) = &self.handle {
+            h.taps.spectrum_enabled.store(visible, Ordering::Relaxed);
+            self.status = h.taps.status.lock().unwrap().clone();
+            if visible {
+                let frame = h.taps.spectrum.lock().unwrap().clone();
+                self.spectrum.update(ctx, &frame);
+            }
+            if let Some(e) = &self.status.error {
+                self.error = Some(e.clone());
+            }
+            if self.status.finished && self.handle.as_ref().is_some_and(|h| h.is_finished()) {
+                self.stop();
+            }
+        }
+    }
+
+    pub fn apply_spectrum_action(&mut self, a: SpecAction) {
+        match a {
+            SpecAction::SelectChannel(i) => self.selected = Some(i),
+            SpecAction::TuneChannel(i, f) => self.set_channel_freq(i, f),
+            SpecAction::SetCenter(f) => self.set_center(f),
+        }
+    }
+
+    fn set_channel_freq(&mut self, i: usize, f: f64) {
+        // Snap to 100 Hz.
+        let f = (f / 100.0).round() * 100.0;
+        if let Some(c) = self.cfg.channels.get_mut(i) {
+            c.freq = Some(f);
+            c.offset = None;
+        }
+        self.send(EngineCmd::SetChannelFreq {
+            channel: i,
+            freq: f,
+        });
+        self.chan_text_for = None;
+    }
+
+    fn set_center(&mut self, f: f64) {
+        let f = (f / 1000.0).round() * 1000.0;
+        self.cfg.center_freq = Some(f);
+        self.center_text = format!("{:.6}", f / 1e6);
+        self.send(EngineCmd::SetCenterFreq(f));
+    }
+
+    /// Sidebar contents. Returns true if the user asked to start/stop.
+    pub fn sidebar(
+        &mut self,
+        ui: &mut egui::Ui,
+        devices: &[DeviceListing],
+        events: &Sender<EngineEvent>,
+        spectrum_cfg: (usize, f64, f32),
+    ) {
+        let running = self.running();
+
+        // ── Start / stop ───────────────────────────────────────────────
+        ui.horizontal(|ui| {
+            let (label, col) = if running {
+                ("Stop", Color32::from_rgb(220, 80, 70))
+            } else {
+                ("Start", Color32::from_rgb(80, 190, 100))
+            };
+            if ui
+                .add_sized(
+                    [110.0, 28.0],
+                    egui::Button::new(RichText::new(label).strong().color(col)),
+                )
+                .clicked()
+            {
+                if running {
+                    self.stop();
+                } else {
+                    self.start(events, spectrum_cfg);
+                }
+            }
+            if running {
+                ui.label(RichText::new("running").color(Color32::from_rgb(80, 190, 100)));
+            }
+        });
+        if let Some(e) = &self.error {
+            ui.colored_label(Color32::LIGHT_RED, e);
+        }
+        ui.add_space(4.0);
+
+        // ── Source ─────────────────────────────────────────────────────
+        egui::CollapsingHeader::new(RichText::new("Source").strong()).default_open(true).show(ui, |ui| {
+            ui.add_enabled_ui(!running, |ui| {
+                egui::Grid::new("src").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                    ui.label("Type");
+                    egui::ComboBox::from_id_salt("kind").selected_text(kind_label(self.cfg.kind)).show_ui(ui, |ui| {
+                        for k in [DeviceKind::Rtlsdr, DeviceKind::Airspy, DeviceKind::File] {
+                            ui.selectable_value(&mut self.cfg.kind, k, kind_label(k));
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Name");
+                    let mut name = self.cfg.name.clone().unwrap_or_default();
+                    if ui.text_edit_singleline(&mut name).changed() {
+                        self.cfg.name = (!name.is_empty()).then_some(name);
+                    }
+                    ui.end_row();
+                    match self.cfg.kind {
+                        DeviceKind::File => {
+                            ui.label("File");
+                            let mut p = self.cfg.input.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                            if ui
+                                .add(egui::TextEdit::singleline(&mut p).hint_text("path to .wav/.flac/.cu8/…"))
+                                .on_hover_text("WAV/FLAC audio, raw IQ (cu8, cs8, cs16, cf32) or .sigmf-meta")
+                                .changed()
+                            {
+                                self.cfg.input = (!p.is_empty()).then(|| p.into());
+                            }
+                            ui.end_row();
+                            ui.label("Real time");
+                            ui.checkbox(&mut self.cfg.realtime, "").on_hover_text("Play at the recording's speed");
+                            ui.end_row();
+                            ui.label("IQ rate");
+                            if ui
+                                .add(egui::TextEdit::singleline(&mut self.rate_text).hint_text("raw IQ only, e.g. 2.4M"))
+                                .changed()
+                            {
+                                self.cfg.sample_rate = config::parse_freq(&self.rate_text);
+                            }
+                            ui.end_row();
+                        }
+                        kind => {
+                            let kind_str = match kind {
+                                DeviceKind::Airspy => "airspy",
+                                _ => "rtlsdr",
+                            };
+                            ui.label("Device");
+                            let current = self.cfg.serial.clone().unwrap_or_else(|| "first found".into());
+                            egui::ComboBox::from_id_salt("serial").selected_text(current).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.cfg.serial, None, "first found");
+                                for d in devices.iter().filter(|d| d.kind == kind_str) {
+                                    ui.selectable_value(
+                                        &mut self.cfg.serial,
+                                        Some(d.serial.clone()),
+                                        format!("{} ({})", d.serial, d.description),
+                                    );
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+
+            // Live-adjustable: centre frequency and sample rate.
+            egui::Grid::new("src2").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                let iq_file = self.cfg.kind == DeviceKind::File;
+                ui.label("Centre (MHz)");
+                let r = ui.add(egui::TextEdit::singleline(&mut self.center_text).desired_width(120.0));
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    match parse_user_freq(&self.center_text) {
+                        Some(f) => self.set_center(f),
+                        None => self.error = Some(format!("invalid frequency '{}'", self.center_text)),
+                    }
+                }
+                r.on_hover_text(if iq_file {
+                    "Centre frequency of the IQ recording (labels only)"
+                } else {
+                    "Tune the SDR. Enter e.g. 144.8 or 144.8M, then press Enter. Ctrl+click on the spectrum also recentres"
+                });
+                ui.end_row();
+                if !iq_file {
+                    ui.label("Sample rate");
+                    let rates: Vec<f64> = if !self.status.sample_rates.is_empty() {
+                        self.status.sample_rates.clone()
+                    } else if self.cfg.kind == DeviceKind::Rtlsdr {
+                        device::rtlsdr::SAMPLE_RATES.to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    let current = self.cfg.sample_rate.or((self.status.sample_rate > 0.0).then_some(self.status.sample_rate));
+                    let label = current.map(|r| format!("{:.3} MSPS", r / 1e6)).unwrap_or_else(|| "default".into());
+                    egui::ComboBox::from_id_salt("rate").selected_text(label).show_ui(ui, |ui| {
+                        if rates.is_empty() {
+                            ui.label("Start the device to list its rates");
+                        }
+                        for r in rates {
+                            if ui.selectable_label(current == Some(r), format!("{:.3} MSPS", r / 1e6)).clicked() {
+                                self.cfg.sample_rate = Some(r);
+                                self.send(EngineCmd::SetSampleRate(r));
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        });
+
+        // ── Device settings (generated from ParamDesc) ─────────────────
+        if self.cfg.kind != DeviceKind::File {
+            egui::CollapsingHeader::new(RichText::new("Device settings").strong()).default_open(true).show(ui, |ui| {
+                if self.status.params.is_empty() {
+                    ui.label(RichText::new("Start the device to adjust gains and options. Values saved in the profile are applied on start.").weak());
+                } else {
+                    self.params_ui(ui);
+                }
+            });
+        }
+
+        // ── Channels ───────────────────────────────────────────────────
+        egui::CollapsingHeader::new(RichText::new("Channels").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                self.channels_ui(ui);
+            });
+    }
+
+    fn params_ui(&mut self, ui: &mut egui::Ui) {
+        let params = self.status.params.clone();
+        let value_of = |id: &str| {
+            params
+                .iter()
+                .find(|(d, _)| d.id == id)
+                .map(|(_, v)| v.clone())
+        };
+        let mut groups: Vec<&str> = Vec::new();
+        for (d, _) in &params {
+            if !groups.contains(&d.group) {
+                groups.push(d.group);
+            }
+        }
+        for g in groups {
+            ui.label(RichText::new(g).weak());
+            egui::Grid::new(format!("params-{g}"))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    for (d, v) in params.iter().filter(|(d, _)| d.group == g) {
+                        if let Some((dep, want)) = d.visible_when {
+                            if value_of(dep)
+                                .and_then(|v| v.as_text().map(str::to_string))
+                                .as_deref()
+                                != Some(want)
+                            {
+                                continue;
+                            }
+                        }
+                        ui.label(d.label).on_hover_text(d.tooltip);
+                        if let Some(nv) = param_widget(ui, d, v) {
+                            self.cfg.params.insert(d.id.to_string(), param_to_toml(&nv));
+                            self.send(EngineCmd::SetParam(d.id.to_string(), nv));
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
+        if self.status.dropped > 0 {
+            ui.colored_label(Color32::from_rgb(230, 170, 60), format!("Dropped samples: {}", self.status.dropped))
+                .on_hover_text("The computer did not keep up with the SDR. Lower the sample rate or close other programs.");
+        }
+    }
+
+    fn channels_ui(&mut self, ui: &mut egui::Ui) {
+        let running = self.running();
+        let n = self.cfg.channels.len();
+        for i in 0..n {
+            let st = self.status.channels.get(i).filter(|_| running).cloned();
+            let sel = self.selected == Some(i);
+            let frame = egui::Frame::group(ui.style()).fill(if sel {
+                Color32::from_rgb(45, 40, 25)
+            } else {
+                Color32::TRANSPARENT
+            });
+            let resp = frame
+                .show(ui, |ui| {
+                    let c = &self.cfg.channels[i];
+                    ui.horizontal(|ui| {
+                        let dcd_col = if st.as_ref().is_some_and(|s| s.dcd) {
+                            Color32::from_rgb(80, 220, 100)
+                        } else {
+                            Color32::from_gray(70)
+                        };
+                        dot(ui, dcd_col).on_hover_text("DCD: data carrier detected");
+                        ui.strong(c.name.clone().unwrap_or_else(|| format!("ch{i}")));
+                        ui.label(RichText::new(format!("{:?}", c.mode).to_lowercase()).weak());
+                    });
+                    let freq = st.as_ref().map(|s| s.freq).or(c.freq);
+                    if let Some(f) = freq {
+                        if self.cfg.kind != DeviceKind::File || self.status.iq {
+                            ui.label(RichText::new(format_freq(f)).monospace());
+                        }
+                    }
+                    match &st {
+                        Some(s) => {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("KISS :{}", s.kiss.port()))
+                                    .on_hover_text(format!("{} · {} client(s)", s.kiss, s.clients));
+                                ui.label(
+                                    RichText::new(format!("{} ok · {} bad", s.frames, s.bad_fcs))
+                                        .weak(),
+                                )
+                                .on_hover_text(
+                                    "Frames decoded / frames that failed the CRC (dropped)",
+                                );
+                            });
+                            let lvl = ((s.level_db + 80.0) / 80.0).clamp(0.0, 1.0);
+                            ui.add(
+                                egui::ProgressBar::new(lvl)
+                                    .desired_height(6.0)
+                                    .desired_width(ui.available_width()),
+                            )
+                            .on_hover_text(format!("Channel level {:.1} dBFS", s.level_db));
+                            if !s.in_band {
+                                ui.colored_label(
+                                    Color32::from_rgb(230, 170, 60),
+                                    "outside the SDR bandwidth",
+                                );
+                            }
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "KISS :{}",
+                                    c.kiss_port
+                                        .map(|p| p.to_string())
+                                        .unwrap_or_else(|| "auto".into())
+                                ))
+                                .weak(),
+                            );
+                        }
+                    }
+                })
+                .response;
+            if resp.interact(egui::Sense::click()).clicked() {
+                self.selected = Some(i);
+                self.chan_text_for = None;
+            }
+        }
+
+        ui.horizontal(|ui| {
+            if ui
+                .button("+ Add")
+                .on_hover_text("Add a channel (decoder + its own KISS port)")
+                .clicked()
+            {
+                let mut ch = ChannelConfig::new(Mode::Afsk1200);
+                let base = self
+                    .selected
+                    .and_then(|i| self.cfg.channels.get(i))
+                    .and_then(|c| c.freq)
+                    .or(self.cfg.center_freq);
+                if self.cfg.kind != DeviceKind::File || self.status.iq {
+                    ch.freq = base.map(|f| f + 25_000.0);
+                }
+                ch.name = Some(format!("ch{}", self.cfg.channels.len()));
+                self.send(EngineCmd::AddChannel(ch.clone()));
+                self.cfg.channels.push(ch);
+                self.selected = Some(self.cfg.channels.len() - 1);
+            }
+            let can_remove = self.selected.is_some_and(|i| i < self.cfg.channels.len())
+                && self.cfg.channels.len() > 1;
+            if ui
+                .add_enabled(can_remove, egui::Button::new("- Remove"))
+                .clicked()
+            {
+                let i = self.selected.unwrap();
+                self.cfg.channels.remove(i);
+                self.send(EngineCmd::RemoveChannel(i));
+                self.selected = Some(i.saturating_sub(1));
+            }
+        });
+
+        // Selected channel editor.
+        if let Some(i) = self.selected.filter(|&i| i < self.cfg.channels.len()) {
+            ui.separator();
+            if self.chan_text_for != Some(i) {
+                self.chan_text = self.cfg.channels[i]
+                    .freq
+                    .map(|f| format!("{:.6}", f / 1e6))
+                    .unwrap_or_default();
+                self.chan_text_for = Some(i);
+            }
+            egui::Grid::new("chedit").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.label("Frequency");
+                let r = ui.add(egui::TextEdit::singleline(&mut self.chan_text).desired_width(120.0));
+                if r.lost_focus() && ui.input(|k| k.key_pressed(egui::Key::Enter)) {
+                    if let Some(f) = parse_user_freq(&self.chan_text) {
+                        self.set_channel_freq(i, f);
+                    }
+                }
+                r.on_hover_text("MHz, or with suffix (144.39M). Or click on the spectrum");
+                ui.end_row();
+                ui.add_enabled_ui(!running, |ui| {
+                    ui.label("KISS port");
+                });
+                ui.add_enabled_ui(!running, |ui| {
+                    let mut p = self.cfg.channels[i].kiss_port.unwrap_or(0) as u32;
+                    if ui.add(egui::DragValue::new(&mut p).range(0..=65535)).on_hover_text("0 = first free from 8001. Change while stopped").changed() {
+                        self.cfg.channels[i].kiss_port = (p > 0).then_some(p as u16);
+                    }
+                });
+                ui.end_row();
+                ui.add_enabled_ui(!running, |ui| ui.label("Network"));
+                ui.add_enabled_ui(!running, |ui| {
+                    let mut open = self.cfg.channels[i].kiss_bind.is_some_and(|a| a.is_unspecified());
+                    if ui.checkbox(&mut open, "allow LAN clients")
+                        .on_hover_text("Bind KISS to 0.0.0.0. KISS has no authentication — only on trusted networks")
+                        .changed()
+                    {
+                        self.cfg.channels[i].kiss_bind = open.then(|| "0.0.0.0".parse().unwrap());
+                    }
+                });
+                ui.end_row();
+            });
+        }
+    }
+}
+
+/// Widget for one parameter; returns a new value when changed.
+fn param_widget(ui: &mut egui::Ui, d: &ParamDesc, v: &ParamValue) -> Option<ParamValue> {
+    let resp_val = match &d.kind {
+        ParamKind::Bool => {
+            let mut b = v.as_bool().unwrap_or(false);
+            ui.checkbox(&mut b, "")
+                .on_hover_text(d.tooltip)
+                .changed()
+                .then_some(ParamValue::Bool(b))
+        }
+        ParamKind::Int { min, max } => {
+            let mut x = v.as_i64().unwrap_or(*min);
+            ui.add(egui::Slider::new(&mut x, *min..=*max).suffix(d.unit))
+                .on_hover_text(d.tooltip)
+                .changed()
+                .then_some(ParamValue::Int(x))
+        }
+        ParamKind::Float { min, max, values } => match values {
+            Some(vals) if !vals.is_empty() => {
+                // Slider over the index of allowed values.
+                let cur = v.as_f64().unwrap_or(vals[0]);
+                let mut idx = vals
+                    .iter()
+                    .position(|x| (x - cur).abs() < 1e-6)
+                    .unwrap_or(0);
+                let resp = ui
+                    .add(
+                        egui::Slider::new(&mut idx, 0..=vals.len() - 1)
+                            .custom_formatter(|n, _| {
+                                format!("{:.1} {}", vals[(n as usize).min(vals.len() - 1)], d.unit)
+                            })
+                            .custom_parser(|s| {
+                                let f: f64 =
+                                    s.trim().trim_end_matches(d.unit).trim().parse().ok()?;
+                                vals.iter()
+                                    .enumerate()
+                                    .min_by(|a, b| (a.1 - f).abs().total_cmp(&(b.1 - f).abs()))
+                                    .map(|(i, _)| i as f64)
+                            }),
+                    )
+                    .on_hover_text(d.tooltip);
+                resp.changed().then(|| ParamValue::Float(vals[idx]))
+            }
+            _ => {
+                let mut x = v.as_f64().unwrap_or(*min);
+                ui.add(egui::Slider::new(&mut x, *min..=*max).suffix(d.unit))
+                    .on_hover_text(d.tooltip)
+                    .changed()
+                    .then_some(ParamValue::Float(x))
+            }
+        },
+        ParamKind::Choice(opts) => {
+            let cur = v.to_string();
+            let mut out = None;
+            egui::ComboBox::from_id_salt(d.id)
+                .selected_text(&cur)
+                .show_ui(ui, |ui| {
+                    for o in opts {
+                        if ui.selectable_label(&cur == o, o).clicked() && &cur != o {
+                            out = Some(ParamValue::Text(o.clone()));
+                        }
+                    }
+                });
+            out
+        }
+    };
+    resp_val
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_freq() {
+        assert_eq!(parse_user_freq("144.39"), Some(144_390_000.0));
+        assert_eq!(parse_user_freq("144.39M"), Some(144_390_000.0));
+        assert_eq!(parse_user_freq("437500k"), Some(437_500_000.0));
+        assert_eq!(parse_user_freq("2400000000"), Some(2.4e9));
+        assert_eq!(parse_user_freq("x"), None);
+    }
+}

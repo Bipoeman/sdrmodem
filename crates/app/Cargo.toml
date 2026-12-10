@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 engine.workspace = true
+gui.workspace = true
 config.workspace = true
 device.workspace = true
 anyhow.workspace = true

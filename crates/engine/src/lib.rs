@@ -90,6 +90,8 @@ pub struct ChannelStatus {
     pub level_db: f32,
     pub dcd: bool,
     pub in_band: bool,
+    /// Rate of the demodulated audio (for the audio tap).
+    pub audio_rate: f64,
 }
 
 #[derive(Clone, Debug)]

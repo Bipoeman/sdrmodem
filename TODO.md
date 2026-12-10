@@ -27,27 +27,32 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 
 ### P1 — Live SDR + GUI shell
 
-- [ ] `Device` trait with data-driven parameter descriptors (`ParamDesc`)
-- [ ] Airspy backend (libairspy): sample rates, LNA/Mixer/VGA gains, linearity/sensitivity presets, bias-tee, packing
-- [ ] RTL-SDR backend (librtlsdr): rate, tuner gain/AGC, ppm, bias-tee, direct sampling, offset tuning
+- [x] Device sources + `DeviceControl` with data-driven parameter descriptors (`ParamDesc`)
+- [x] Airspy backend (libairspy, loaded at runtime): sample rates, LNA/Mixer/VGA gains, linearity/sensitivity presets, bias-tee, packing — *untested on hardware*
+- [x] RTL-SDR backend (librtlsdr, loaded at runtime): rate, tuner gain/AGC, RTL AGC, ppm, bias-tee, direct sampling, offset tuning — *untested on hardware*
 - [ ] SoapySDR fallback backend (cargo feature)
-- [ ] `--list-devices`
-- [ ] DSP profiling on Pi 4 at 2.4 MSPS (AFSK prefilter is ~10 symbols long; consider decimating audio before the demod)
-- [ ] Capture thread → SPSC ring buffer, overrun counter surfaced in UI/logs
-- [ ] Engine command/event interface (`EngineCmd` / `EngineEvent`) — GUI uses only this
-- [ ] egui app shell: Chrome-like top tabs (1 tab = 1 SDR; add/close/reorder)
-- [ ] Left sidebar: per-device config generated from `ParamDesc`, collapsible sections (SDR++-style)
-- [ ] Spectrum (FFT, window, averaging) + GPU waterfall, ≥ 30 fps
-- [ ] Click-to-tune, drag channel edges, channel markers on spectrum
-- [ ] Packet log panel (TNC2 + raw/hex, filter by channel), optional log file
-- [ ] Level / SNR meter, per-channel metrics (level, SNR, freq offset, DCD, ok/dropped counts)
-- [ ] Demodulated audio out (cpal), per selected channel
-- [ ] Save/load profile from GUI (TOML)
-- [ ] Service operation: SIGTERM/Ctrl-C clean shutdown, SIGHUP reload, `--log-file`, journald-friendly logs
-- [ ] Example systemd unit in `packaging/`
-- [ ] CI release archives: Linux x86_64, Linux aarch64, macOS Apple Silicon, Windows x86_64 (bundled native libs)
+- [x] `--list-devices`, `--serial`/`--index`, `--set key=value`
+- [ ] DSP profiling on Pi 4 at 2.4 MSPS. x86 baseline: ~2.8 % of one core per AFSK channel at 2.38 MSPS, dominated by the full-rate NCO + first decimation stage → implement a frequency-translating decimator (shift folded into the first-stage taps)
+- [x] Capture thread → SPSC ring buffer, overrun counter surfaced in UI/logs
+- [x] Engine command/event interface (`EngineCmd` / `EngineEvent`) — GUI uses only this
+- [x] egui app shell: Chrome-like top tabs (1 tab = 1 SDR; add/close/drag-reorder), RX/TX selector (TX greyed until P3)
+- [x] Left sidebar: per-device config generated from `ParamDesc`, collapsible sections (SDR++-style)
+- [x] Spectrum (FFT, window, averaging, auto range) + GPU ring-texture waterfall (25 fps spectrum, UI repaint 30 fps)
+- [x] Click-to-tune, drag channel bands, Ctrl+click recentre, channel markers on spectrum
+- [x] Packet log panel (TNC2 + raw/hex, filter by channel), optional log file
+- [x] Per-channel metrics: level, DCD, ok/bad counts, KISS clients
+- [ ] SNR and frequency-offset readouts (with AFC in P2)
+- [x] Demodulated audio out (cpal), per selected channel
+- [x] Save/load profile from GUI (TOML, bare names in the config dir)
+- [x] Service operation: SIGTERM/Ctrl-C clean shutdown, SIGHUP reload, `--log-file`, journald-friendly logs
+- [x] Example systemd unit in `packaging/` (`sdrmodem@<profile>.service`)
+- [x] CI release workflow: Linux x86_64, Linux aarch64, macOS Apple Silicon (Homebrew dylibs bundled), Windows x86_64
+- [ ] Windows archive: bundle rtlsdr.dll / airspy.dll / libusb-1.0.dll
+- [ ] macOS: fix up install names of bundled dylibs (`install_name_tool`) and test on a clean Mac
+- [ ] GUI: file picker dialog (currently a path text field)
 - [ ] Pi 4 performance check against SPEC §10 targets
 - **Done when:** live APRS from Airspy and RTL-SDR decoded in the GUI and over KISS; headless runs as a service.
+  Status: everything verified with recordings (GUI, KISS, service signals); **live hardware test pending** (no SDR attached during development).
 
 ### P2 — More RX modes, multi-channel
 

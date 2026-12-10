@@ -8,28 +8,42 @@ SoundModem-class modes, without a sound card in the middle.
 - Design: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Progress and roadmap: [TODO.md](TODO.md)
 
-## Status: P0 (headless foundation)
+## Status
 
-Working now:
+**P0 (headless foundation) is done.** The AFSK 1200 demodulator was tuned on the WA8LMF TNC
+test CD and compared against Dire Wolf:
 
-- AFSK 1200 (Bell 202) demodulator. On the WA8LMF TNC test CD it decodes 1001 frames from track 1
-  and 975 from track 2, close to Dire Wolf's 1005 and 982 (see [testdata/README.md](testdata/README.md)).
-- HDLC/NRZI deframing and the CRC-16 check. Frames that fail the check are dropped.
-- AX.25 parsing, with TNC2-format frames written to the log.
-- Input from files:
-  - audio: WAV, FLAC
-  - raw IQ: cu8, cs8, cs16, cf32
-  - SigMF recordings
+| Track | sdrmodem | Dire Wolf |
+|---|---|---|
+| 1 | 1001 | 1005 |
+| 2 | 975 | 982 |
 
-  IQ input is frequency-shifted, decimated and FM-demodulated for each channel.
-- KISS over TCP, with one port per channel (from 8001) and multiple clients per port.
-- TOML profiles, with bare-name lookup and command-line overrides.
+See [testdata/README.md](testdata/README.md) for all tracks.
 
-Not yet: live SDR hardware (P1), the GUI (P1), the other modes (P2/P4), and transmit (P3).
+**P1 (live SDR and GUI) is implemented. It still needs a test with real hardware.**
+
+- **Live SDRs:** RTL-SDR and Airspy. librtlsdr and libairspy are loaded at runtime, so the binary
+  starts even when they are missing.
+- **GUI:**
+  - Chrome-style tabs, one per SDR or file
+  - a sidebar whose device settings are generated from each driver's parameter list
+  - spectrum and waterfall
+  - click or drag to tune channels
+  - per-channel level, DCD and frame counts
+  - packet log with TNC2/hex view and a log file
+  - audio monitor
+  - profiles saved to and loaded from the config dir
+- **Inputs:** WAV, FLAC, raw IQ (cu8, cs8, cs16, cf32) and SigMF recordings.
+- **Output:** KISS over TCP, one port per channel (from 8001), with several clients per port.
+- **Service operation:** SIGTERM shuts down cleanly, SIGHUP reloads the profile, `--log-file` writes
+  logs to a file, and `packaging/` has a systemd unit.
+
+Not yet: G3RUH/GMSK/FX.25/IL2P (P2), transmit and Pluto (P3), PSK (P4).
 
 ## Build
 
-Requires a recent stable Rust toolchain.
+Requires Rust 1.95 or newer. On Linux the GUI's audio output also needs the ALSA headers
+(`libasound2-dev`). For live SDRs, install the driver packages: `librtlsdr` and `libairspy`.
 
 ```
 cargo build --release
@@ -38,6 +52,21 @@ cargo build --release
 The binary is `target/release/sdrmodem`.
 
 ## Usage
+
+GUI:
+
+```
+sdrmodem                      # opens the first SDR found
+sdrmodem -c aprs              # opens and starts the devices of profile "aprs"
+```
+
+Live SDR without the GUI:
+
+```
+sdrmodem --list-devices
+sdrmodem --headless --device rtlsdr --freq 144.39M --set gain_mode=manual --set tuner_gain=33.8
+sdrmodem --headless --device airspy --center-freq 144.8M --freq 144.39M --set gain=16
+```
 
 Decode a recording and serve the frames on KISS TCP port 8001:
 

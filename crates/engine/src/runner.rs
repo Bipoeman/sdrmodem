@@ -420,6 +420,7 @@ impl DeviceRunner {
                     level_db: c.rx.level_db(),
                     dcd: c.rx.dcd(),
                     in_band: c.in_band,
+                    audio_rate: c.rx.audio_rate(),
                 })
                 .collect(),
         };
