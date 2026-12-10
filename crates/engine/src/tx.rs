@@ -72,6 +72,8 @@ fn baud_of(mode: Mode, cfg: &ChannelConfig) -> f64 {
         Mode::G3ruh19200 => 19200.0,
         Mode::Gmsk => cfg.gmsk_or_default().baud,
         Mode::Sx127x => cfg.sx127x_or_default().bitrate,
+        Mode::Qpsk2400 => 2400.0,
+        Mode::Bpsk | Mode::Qpsk => cfg.psk_or_default().baud,
     }
 }
 
@@ -86,6 +88,8 @@ fn default_deviation(mode: Mode, cfg: &ChannelConfig) -> f64 {
             g.deviation.unwrap_or(g.baud / 4.0)
         }
         Mode::Sx127x => cfg.sx127x_or_default().deviation,
+        Mode::Qpsk2400 => 3000.0,
+        Mode::Bpsk | Mode::Qpsk => 0.0,
     }
 }
 
@@ -149,6 +153,7 @@ pub fn transmission_bits(
     let scrambled = match mode {
         Mode::G3ruh4800 | Mode::G3ruh9600 | Mode::G3ruh19200 => true,
         Mode::Gmsk => cfg.gmsk_or_default().scrambler,
+        Mode::Bpsk | Mode::Qpsk => cfg.psk_or_default().scrambler,
         _ => false,
     };
     match tx.framing {
@@ -234,6 +239,9 @@ pub fn modulate(
 ) -> Modulated {
     let baud = baud_of(mode, cfg);
     let dev = tx.deviation.unwrap_or_else(|| default_deviation(mode, cfg));
+    if matches!(mode, Mode::Qpsk2400 | Mode::Bpsk | Mode::Qpsk) {
+        return modulate_psk(mode, cfg, dev, bits, kind, rate, offset);
+    }
     let mod_rate = if kind == TxKind::Audio {
         rate
     } else {
@@ -309,6 +317,61 @@ pub fn modulate(
             Modulated::Iq(out)
         }
     }
+}
+
+/// PSK transmit: shaped symbols at baseband, then
+/// - audio sinks: real signal on the audio carrier (1800 Hz for qpsk2400),
+/// - IQ sinks: qpsk2400 FM-modulates that audio; RF bpsk/qpsk is shifted to `offset` directly.
+fn modulate_psk(
+    mode: Mode,
+    cfg: &ChannelConfig,
+    dev: f64,
+    bits: &[u8],
+    kind: TxKind,
+    rate: f64,
+    offset: f64,
+) -> Modulated {
+    use crate::channel::{psk_audio_carrier, psk_params};
+    use modem::psk::PskMod;
+    let mut p = psk_params(cfg);
+    // BPSK is always sent as plain (coherent) BPSK like the satellites do; "differential" is a
+    // receiver detection choice only.
+    if mode == Mode::Bpsk {
+        p.differential = false;
+    }
+    let audio_domain = kind == TxKind::Audio || mode == Mode::Qpsk2400;
+    let bb_rate = if audio_domain && kind == TxKind::Iq {
+        48_000.0
+    } else {
+        rate
+    };
+    let mut bb = Vec::new();
+    let mut m = PskMod::new(bb_rate, p);
+    m.modulate(bits, &mut bb);
+    m.flush(&mut bb);
+    if audio_domain {
+        let fc = psk_audio_carrier(cfg);
+        let w = std::f64::consts::TAU * fc / bb_rate;
+        let audio: Vec<f32> = bb
+            .iter()
+            .enumerate()
+            .map(|(n, x)| 0.45 * (*x * C32::from_polar(1.0, (w * n as f64) as f32)).re)
+            .collect();
+        if kind == TxKind::Audio {
+            return Modulated::Audio(audio);
+        }
+        let freq: Vec<f32> = audio.iter().map(|a| a / 0.45 * dev as f32).collect();
+        let mut out = Vec::new();
+        FmModulator::new(bb_rate, rate).process(&freq, offset, &mut out);
+        return Modulated::Iq(out);
+    }
+    let w = std::f64::consts::TAU * offset / rate;
+    Modulated::Iq(
+        bb.iter()
+            .enumerate()
+            .map(|(n, x)| *x * 0.7 * C32::from_polar(1.0, (w * n as f64) as f32))
+            .collect(),
+    )
 }
 
 struct TxChannel {
@@ -590,6 +653,9 @@ mod tests {
             Mode::G3ruh9600,
             Mode::G3ruh19200,
             Mode::Gmsk,
+            Mode::Qpsk2400,
+            Mode::Bpsk,
+            Mode::Qpsk,
         ] {
             for framing in [TxFraming::Ax25, TxFraming::Fx25, TxFraming::Il2p] {
                 let cfg = ChannelConfig::new(mode);
@@ -622,6 +688,9 @@ mod tests {
             (Mode::Afsk1200, 25_000.0),
             (Mode::G3ruh9600, -60_000.0),
             (Mode::Afsk300, 10_000.0),
+            (Mode::Qpsk2400, 40_000.0),
+            (Mode::Bpsk, -30_000.0),
+            (Mode::Qpsk, 70_000.0),
         ] {
             let cfg = ChannelConfig::new(mode);
             let tx = TxConfig::default();

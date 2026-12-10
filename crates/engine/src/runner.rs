@@ -652,6 +652,12 @@ impl DeviceRunner {
                 }
                 let mut sc = self.taps.scope.lock().unwrap();
                 sc.channel = self.scope_channel;
+                sc.constellation = self.scope_channel.is_some_and(|i| {
+                    matches!(
+                        self.channels[i].cfg.mode,
+                        config::Mode::Bpsk | config::Mode::Qpsk | config::Mode::Qpsk2400
+                    )
+                });
                 sc.points.clear();
             }
             EngineCmd::GetConfig(reply) => {

@@ -33,6 +33,12 @@ fn dire_wolf_decodes_our_transmissions() {
         (Mode::Afsk1200, TxFraming::Il2p, 44_100.0, &["-B", "1200"]),
         (Mode::Afsk300, TxFraming::Ax25, 44_100.0, &["-B", "300"]),
         (Mode::G3ruh9600, TxFraming::Ax25, 48_000.0, &["-B", "9600"]),
+        (
+            Mode::Qpsk2400,
+            TxFraming::Ax25,
+            44_100.0,
+            &["-B", "2400", "-J"],
+        ),
         (Mode::G3ruh9600, TxFraming::Fx25, 48_000.0, &["-B", "9600"]),
         (Mode::G3ruh9600, TxFraming::Il2p, 48_000.0, &["-B", "9600"]),
         (

@@ -59,6 +59,7 @@ const CASES: &[(&str, Mode, usize)] = &[
     ("fx25_9600_16", Mode::G3ruh9600, 5),
     ("il2p_1200", Mode::Afsk1200, 5),
     ("il2p_9600", Mode::G3ruh9600, 5),
+    ("qpsk2400", Mode::Qpsk2400, 5),
 ];
 
 #[test]

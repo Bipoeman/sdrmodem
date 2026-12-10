@@ -98,6 +98,13 @@ pub enum Mode {
     /// GMSK/GFSK (satellites), configurable baud in the channel's `[gmsk]` table.
     #[serde(alias = "gfsk")]
     Gmsk,
+    /// Dire Wolf-compatible 2400 bit/s QPSK (V.26B) on an 1800 Hz audio carrier, via FM.
+    #[serde(alias = "2400")]
+    Qpsk2400,
+    /// BPSK directly on the RF carrier (satellites), settings in `[psk]`.
+    Bpsk,
+    /// Differential QPSK (V.26B mapping) directly on the RF carrier, settings in `[psk]`.
+    Qpsk,
     /// Semtech SX127x / RFM9x FSK/GFSK packet mode. Parameters in the channel's `[sx127x]` table.
     #[serde(
         alias = "sx1276",
@@ -111,7 +118,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Mode; 8] = [
+    pub const ALL: [Mode; 11] = [
         Mode::Afsk1200,
         Mode::Afsk300,
         Mode::V23,
@@ -119,6 +126,9 @@ impl Mode {
         Mode::G3ruh9600,
         Mode::G3ruh19200,
         Mode::Gmsk,
+        Mode::Qpsk2400,
+        Mode::Bpsk,
+        Mode::Qpsk,
         Mode::Sx127x,
     ];
 
@@ -131,6 +141,9 @@ impl Mode {
             Mode::G3ruh9600 => "g3ruh9600",
             Mode::G3ruh19200 => "g3ruh19200",
             Mode::Gmsk => "gmsk",
+            Mode::Qpsk2400 => "qpsk2400",
+            Mode::Bpsk => "bpsk",
+            Mode::Qpsk => "qpsk",
             Mode::Sx127x => "sx127x",
         }
     }
@@ -212,6 +225,38 @@ impl Default for TxConfig {
     }
 }
 
+/// RF-PSK settings (`mode = "bpsk"` / `"qpsk"`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PskConfig {
+    /// Bit rate (QPSK carries 2 bits per symbol).
+    pub baud: f64,
+    /// G3RUH scrambler (amateur BPSK satellites with AX.25 usually use it).
+    pub scrambler: bool,
+    /// RRC roll-off of the matched filter.
+    pub rrc_beta: f64,
+    /// Expected carrier error (residual Doppler), widens the channel filter.
+    pub freq_tolerance: f64,
+    /// Audio carrier (Hz) when the input is SSB audio instead of IQ.
+    pub audio_carrier: f64,
+    /// BPSK only: differential detection (default, robust to phase noise / fast Doppler)
+    /// instead of coherent (≈1 dB better in clean conditions).
+    pub differential: bool,
+}
+
+impl Default for PskConfig {
+    fn default() -> Self {
+        Self {
+            baud: 1200.0,
+            scrambler: true,
+            rrc_beta: 0.35,
+            freq_tolerance: 2000.0,
+            audio_carrier: 1500.0,
+            differential: true,
+        }
+    }
+}
+
 /// GMSK/GFSK settings (`mode = "gmsk"`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -264,6 +309,9 @@ pub struct ChannelConfig {
     /// Settings for `mode = "gmsk"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gmsk: Option<GmskConfig>,
+    /// Settings for `mode = "bpsk"` / `"qpsk"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psk: Option<PskConfig>,
     /// Automatic frequency control: follow the measured carrier offset (FM modes).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub afc: bool,
@@ -410,6 +458,7 @@ impl ChannelConfig {
             enabled: true,
             sx127x: (mode == Mode::Sx127x).then(Sx127xConfig::default),
             gmsk: (mode == Mode::Gmsk).then(GmskConfig::default),
+            psk: matches!(mode, Mode::Bpsk | Mode::Qpsk).then(PskConfig::default),
             afc: false,
             afc_range: default_afc_range(),
             tx_freq: None,
@@ -417,6 +466,10 @@ impl ChannelConfig {
             rigctl_bind: None,
             tx: None,
         }
+    }
+
+    pub fn psk_or_default(&self) -> PskConfig {
+        self.psk.clone().unwrap_or_default()
     }
 
     pub fn gmsk_or_default(&self) -> GmskConfig {

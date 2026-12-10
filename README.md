@@ -83,7 +83,18 @@ sdrmodem --headless --input rx.wav --tx-arm --tx-range 144-146 --tx-freq 144.39M
 sdrmodem --headless --device pluto --serial ip:192.168.2.1 --freq 144.39M --tx-arm --tx-range 144-146 --rigctl-port 4532
 ```
 
-Not yet: PSK (P4), CCSDS (P5).
+**P4 (PSK) is implemented.**
+
+| Mode | What it is | Tested against |
+|---|---|---|
+| `qpsk2400` | Dire Wolf's 2400 bit/s V.26B QPSK | interoperates with Dire Wolf both ways |
+| `bpsk` | BPSK directly on the RF carrier | real PicSat, GR01 and KR01 satellite recordings decode |
+| `qpsk` | differential QPSK directly on the RF carrier | own transmit/receive loopback |
+
+The GUI shows a constellation for PSK channels. SoundModem's own PSK modes still need a
+SoundModem recording to check against.
+
+Not yet: CCSDS (P5).
 
 ## Build
 

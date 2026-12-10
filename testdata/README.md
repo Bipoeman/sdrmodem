@@ -37,6 +37,7 @@ cargo test --release -p sdrmodem-engine --test wa8lmf -- --ignored --nocapture
 | fx25_9600_16 | g3ruh9600 | 66 | 67 |
 | il2p_1200 | afsk1200 | 90 | 88 |
 | il2p_9600 | g3ruh9600 | 74 | 77 |
+| qpsk2400 (V.26B, `-J`) | qpsk2400 | 86 | 81 |
 
 ```
 cargo test --release -p sdrmodem-engine --test genref -- --ignored --nocapture
@@ -51,6 +52,9 @@ cargo test --release -p sdrmodem-engine --test genref -- --ignored --nocapture
 |---|---|---|---|
 | us01.wav | US01 (QBUS01) | 9600 FSK, AX.25 + G3RUH | decodes (g3ruh9600, gmsk) |
 | irazu.wav | IRAZU (TI0IRA) | 9600 FSK, AX.25 + G3RUH | decodes (g3ruh9600, gmsk) |
+| picsat.wav | PicSat (PICSAT-2) | 1200 BPSK SSB audio, carrier 1463.5 Hz | decodes (bpsk) |
+| gr01.wav | GR01 (SZ7DUT) | 1200 BPSK SSB audio, carrier 1400.6 Hz | decodes (bpsk) |
+| kr01.wav | KR01 (ON01KR) | 1200 BPSK SSB audio, carrier 1478.7 Hz | decodes (bpsk) |
 
 ```
 cargo test --release -p sdrmodem-engine --test combined -- --ignored --nocapture

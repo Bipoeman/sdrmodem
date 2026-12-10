@@ -27,6 +27,7 @@ pub struct Tab {
     pub scope_on: bool,
     scope_for: Option<usize>,
     scope_points: Vec<[f32; 2]>,
+    scope_constellation: bool,
     /// TX view state.
     beacon: String,
     beacon_channel: usize,
@@ -106,6 +107,7 @@ impl Tab {
             scope_on: false,
             scope_for: None,
             scope_points: Vec::new(),
+            scope_constellation: false,
             beacon: "N0CALL>APZSDR:>sdrmodem test".into(),
             beacon_channel: 0,
             ranges_text,
@@ -198,8 +200,9 @@ impl Tab {
                 self.scope_points.clear();
             }
             if want.is_some() {
-                self.scope_points
-                    .clone_from(&h.taps.scope.lock().unwrap().points);
+                let sc = h.taps.scope.lock().unwrap();
+                self.scope_points.clone_from(&sc.points);
+                self.scope_constellation = sc.constellation;
             }
             if visible {
                 let frame = h.taps.spectrum.lock().unwrap().clone();
@@ -414,7 +417,7 @@ impl Tab {
 
     /// Eye diagram of the selected channel.
     pub fn scope_ui(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.scope_on, "Show eye diagram of the selected channel")
+        ui.checkbox(&mut self.scope_on, "Show the selected channel's eye diagram / constellation")
             .on_hover_text("Demodulator output folded on the recovered symbol clock. A wide-open eye = clean signal");
         if !self.scope_on {
             return;
@@ -437,10 +440,21 @@ impl Tab {
             return;
         }
         let col = Color32::from_rgba_unmultiplied(120, 220, 255, 60);
-        for &[x, y] in &self.scope_points {
-            let px = rect.left() + x.clamp(0.0, 1.0) * rect.width();
-            let py = rect.center().y - (y / 1.5).clamp(-1.0, 1.0) * rect.height() * 0.5;
-            p.circle_filled(egui::pos2(px, py), 1.0, col);
+        if self.scope_constellation {
+            // I/Q scatter, square plot area centred in the rect.
+            let r = rect.height().min(rect.width()) * 0.48;
+            let c = rect.center();
+            for &[x, y] in &self.scope_points {
+                let px = c.x + x.clamp(-1.0, 1.0) * r;
+                let py = c.y - y.clamp(-1.0, 1.0) * r;
+                p.circle_filled(egui::pos2(px, py), 1.3, col);
+            }
+        } else {
+            for &[x, y] in &self.scope_points {
+                let px = rect.left() + x.clamp(0.0, 1.0) * rect.width();
+                let py = rect.center().y - (y / 1.5).clamp(-1.0, 1.0) * rect.height() * 0.5;
+                p.circle_filled(egui::pos2(px, py), 1.0, col);
+            }
         }
     }
 
@@ -714,6 +728,16 @@ impl Tab {
                     .on_hover_text("Maximum AFC pull from the set frequency");
                 });
             });
+            if matches!(self.cfg.channels[i].mode, Mode::Bpsk | Mode::Qpsk) {
+                ui.add_enabled_ui(!running, |ui| {
+                    psk_editor(
+                        ui,
+                        self.cfg.channels[i]
+                            .psk
+                            .get_or_insert_with(Default::default),
+                    )
+                });
+            }
             if self.cfg.channels[i].mode == Mode::Gmsk {
                 ui.add_enabled_ui(!running, |ui| {
                     gmsk_editor(
@@ -916,6 +940,33 @@ impl Tab {
             });
         });
     }
+}
+
+/// RF-PSK channel settings.
+fn psk_editor(ui: &mut egui::Ui, p: &mut config::PskConfig) {
+    ui.label(RichText::new("PSK settings").weak());
+    egui::Grid::new("psk").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+        ui.label("Bit rate");
+        ui.add(egui::DragValue::new(&mut p.baud).range(100.0..=100_000.0).speed(100.0));
+        ui.end_row();
+        ui.label("G3RUH scrambler");
+        ui.checkbox(&mut p.scrambler, "");
+        ui.end_row();
+        ui.label("Differential (BPSK)");
+        ui.checkbox(&mut p.differential, "")
+            .on_hover_text("Robust to phase noise / fast Doppler (default). Off = coherent, ≈1 dB better when clean");
+        ui.end_row();
+        ui.label("RRC roll-off");
+        ui.add(egui::Slider::new(&mut p.rrc_beta, 0.2..=1.0));
+        ui.end_row();
+        ui.label("Freq. tolerance");
+        ui.add(egui::DragValue::new(&mut p.freq_tolerance).range(0.0..=50_000.0).suffix(" Hz").speed(100.0));
+        ui.end_row();
+        ui.label("Audio carrier");
+        ui.add(egui::DragValue::new(&mut p.audio_carrier).range(300.0..=20_000.0).suffix(" Hz").speed(10.0))
+            .on_hover_text("Only for audio input (SSB recordings): where the PSK carrier sits in the audio");
+        ui.end_row();
+    });
 }
 
 /// GMSK / GFSK channel settings.

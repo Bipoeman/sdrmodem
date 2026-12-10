@@ -26,6 +26,7 @@ use framing::sx127x::{CrcType, LengthMode, Sx127xDeframer, Sx127xFormat};
 use framing::Frame;
 use modem::afsk::{AfskDemod, AfskParams, AfskTuning};
 use modem::fsk::{FskDemod, FskParams, FskTuning};
+use modem::psk::{PskDemod, PskParams};
 use modem::{AudioDemodulator, SoftBit};
 
 use config::{ChannelConfig, Mode, Sx127xLength};
@@ -33,6 +34,8 @@ use config::{ChannelConfig, Mode, Sx127xLength};
 /// How the channel turns complex baseband into the demodulator's real input.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FrontEndKind {
+    /// Complex baseband straight to the demodulator (RF-PSK).
+    Complex,
     /// FM discriminator scaled so `deviation` Hz → ±1.
     Fm { deviation: f64 },
     /// Upper sideband, 300–3000 Hz audio.
@@ -69,6 +72,21 @@ pub fn channel_plan(cfg: &ChannelConfig) -> Plan {
             passband: 7_000.0,
             front: FrontEndKind::Fm { deviation: 5_000.0 },
         },
+        Mode::Qpsk2400 => Plan {
+            min_rate: 22_000.0,
+            passband: 7_000.0,
+            front: FrontEndKind::Fm { deviation: 5_000.0 },
+        },
+        Mode::Bpsk | Mode::Qpsk => {
+            let p = cfg.psk_or_default();
+            let sym = psk_symbol_rate(cfg);
+            let passband = (1.0 + p.rrc_beta) / 2.0 * sym + p.freq_tolerance;
+            Plan {
+                min_rate: (8.0 * sym).max(2.4 * passband),
+                passband,
+                front: FrontEndKind::Complex,
+            }
+        }
         Mode::Afsk300 => Plan {
             min_rate: 8_000.0,
             passband: 3_000.0,
@@ -99,11 +117,110 @@ pub fn channel_plan(cfg: &ChannelConfig) -> Plan {
     }
 }
 
+/// Symbol rate of the RF-PSK modes (QPSK carries 2 bits per symbol).
+pub fn psk_symbol_rate(cfg: &ChannelConfig) -> f64 {
+    let p = cfg.psk_or_default();
+    if cfg.mode == Mode::Qpsk {
+        p.baud / 2.0
+    } else {
+        p.baud
+    }
+}
+
+pub fn psk_params(cfg: &ChannelConfig) -> PskParams {
+    match cfg.mode {
+        Mode::Qpsk2400 => PskParams::V26B,
+        Mode::Qpsk => PskParams {
+            symbol_rate: psk_symbol_rate(cfg),
+            rrc_beta: cfg.psk_or_default().rrc_beta,
+            ..PskParams::V26B
+        },
+        _ => {
+            let p = cfg.psk_or_default();
+            PskParams {
+                differential: p.differential,
+                rrc_beta: p.rrc_beta,
+                ..PskParams::bpsk(p.baud)
+            }
+        }
+    }
+}
+
+/// Audio carrier of a PSK signal when the input is real audio.
+pub fn psk_audio_carrier(cfg: &ChannelConfig) -> f64 {
+    match cfg.mode {
+        Mode::Qpsk2400 => 1800.0,
+        _ => cfg.psk_or_default().audio_carrier,
+    }
+}
+
+/// The demodulator: real-input (FM-audio family) or the PSK chain.
+enum Demod {
+    Audio(Box<dyn AudioDemodulator>),
+    Psk {
+        psk: Box<PskDemod>,
+        /// Real audio → complex baseband: carrier NCO + low-pass (audio inputs only).
+        down: Nco,
+        lpf: Fir<C32>,
+        cbuf: Vec<C32>,
+    },
+}
+
+impl Demod {
+    fn sample_rate(&self) -> f64 {
+        match self {
+            Demod::Audio(d) => d.sample_rate(),
+            Demod::Psk { psk, .. } => psk.sample_rate(),
+        }
+    }
+    fn dcd(&self) -> bool {
+        match self {
+            Demod::Audio(d) => d.dcd(),
+            Demod::Psk { psk, .. } => psk.dcd(),
+        }
+    }
+    fn set_scope(&mut self, on: bool) {
+        match self {
+            Demod::Audio(d) => d.set_scope(on),
+            Demod::Psk { psk, .. } => psk.set_scope(on),
+        }
+    }
+    fn drain_scope(&mut self, out: &mut Vec<[f32; 2]>) {
+        match self {
+            Demod::Audio(d) => d.drain_scope(out),
+            Demod::Psk { psk, .. } => psk.drain_scope(out),
+        }
+    }
+    /// Real input (audio / discriminator output).
+    fn process(&mut self, audio: &[f32], out: &mut Vec<SoftBit>) {
+        match self {
+            Demod::Audio(d) => d.process(audio, out),
+            Demod::Psk {
+                psk,
+                down,
+                lpf,
+                cbuf,
+            } => {
+                cbuf.clear();
+                cbuf.extend(audio.iter().map(|&a| lpf.filter(down.next_sample() * a)));
+                psk.process(cbuf, out);
+            }
+        }
+    }
+    /// Complex baseband input (RF-PSK).
+    fn process_complex(&mut self, bb: &[C32], out: &mut Vec<SoftBit>) {
+        if let Demod::Psk { psk, .. } = self {
+            psk.process(bb, out);
+        }
+    }
+}
+
 /// One-sided channel bandwidth in Hz (for spectrum markers).
 pub fn channel_halfwidth(cfg: &ChannelConfig) -> f64 {
     let p = channel_plan(cfg);
     match p.front {
         FrontEndKind::Usb => p.passband / 2.0,
+        FrontEndKind::Complex => p.passband,
         _ => p.passband,
     }
 }
@@ -145,6 +262,12 @@ enum Bits {
     Ax25 {
         descrambler: Option<G3ruhDescrambler>,
         nrzi: NrziDecoder,
+        /// Input bits are already differential (DBPSK detector output = XOR of consecutive
+        /// line bits): after descrambling, complement instead of NRZI-decoding.
+        differential: bool,
+        /// Re-integrated absolute bits for IL2P when the detector is differential.
+        integ: u8,
+        abs_bits: Vec<u8>,
         hdlc: HdlcDeframer,
         fx25: Fx25Receiver,
         il2p: Il2pReceiver,
@@ -163,6 +286,7 @@ struct IqFrontEnd {
 }
 
 enum FrontEnd {
+    Complex,
     Fm(FmDiscriminator, f64),
     /// USB: shift the 300–3000 Hz band to DC, low-pass, shift back, take the real part.
     Usb {
@@ -174,7 +298,7 @@ enum FrontEnd {
 
 pub struct ChannelRx {
     front: Option<IqFrontEnd>,
-    demod: Box<dyn AudioDemodulator>,
+    demod: Demod,
     bits: Bits,
     audio: Vec<f32>,
     soft: Vec<SoftBit>,
@@ -218,6 +342,7 @@ impl ChannelRx {
             FrontEndKind::Fm { deviation } => {
                 FrontEnd::Fm(FmDiscriminator::new(deviation / rate), deviation)
             }
+            FrontEndKind::Complex => FrontEnd::Complex,
             FrontEndKind::Usb => {
                 let center = 1650.0;
                 let n = ((rate / 300.0) as usize * 4) | 1;
@@ -240,7 +365,7 @@ impl ChannelRx {
     }
 
     fn build(front: Option<IqFrontEnd>, cfg: &ChannelConfig, rate: f64) -> Self {
-        let afsk = |mark: f64, space: f64, baud: f64| -> Box<dyn AudioDemodulator> {
+        let afsk = |mark: f64, space: f64, baud: f64| -> Demod {
             let p = AfskParams {
                 mark_hz: mark,
                 space_hz: space,
@@ -256,9 +381,9 @@ impl ChannelRx {
             } else {
                 AfskTuning::default()
             };
-            Box::new(AfskDemod::with_tuning(rate, p, t))
+            Demod::Audio(Box::new(AfskDemod::with_tuning(rate, p, t)))
         };
-        let fsk = |baud: f64, dev: f64, invert: bool| -> Box<dyn AudioDemodulator> {
+        let fsk = |baud: f64, dev: f64, invert: bool| -> Demod {
             let p = FskParams {
                 bitrate: baud,
                 deviation: dev,
@@ -269,17 +394,41 @@ impl ChannelRx {
                 Mode::Gmsk => FskTuning::satellite(),
                 _ => FskTuning::g3ruh(),
             };
-            Box::new(FskDemod::with_tuning(rate, p, t))
+            Demod::Audio(Box::new(FskDemod::with_tuning(rate, p, t)))
         };
+        let diff_bpsk = cfg.mode == Mode::Bpsk && cfg.psk_or_default().differential;
         let ax25 = |scrambled: bool| Bits::Ax25 {
             descrambler: scrambled.then(G3ruhDescrambler::default),
             nrzi: NrziDecoder::default(),
+            differential: diff_bpsk,
+            integ: 0,
+            abs_bits: Vec::new(),
             hdlc: HdlcDeframer::new(),
             fx25: Fx25Receiver::new(),
             il2p: Il2pReceiver::new(),
             data: Vec::new(),
         };
-        let (demod, bits) = match cfg.mode {
+        let psk_chain = |cfg: &ChannelConfig| {
+            let carrier = psk_audio_carrier(cfg);
+            let n = ((rate / carrier) as usize * 6) | 1;
+            let mut psk = PskDemod::new(rate, psk_params(cfg));
+            if matches!(cfg.mode, Mode::Bpsk | Mode::Qpsk) {
+                psk.set_max_offset(cfg.psk_or_default().freq_tolerance.max(50.0));
+            }
+            Demod::Psk {
+                psk: Box::new(psk),
+                down: Nco::new(-carrier / rate),
+                lpf: Fir::new(&lowpass(
+                    n,
+                    (0.9 * carrier / rate).min(0.45),
+                    Window::Hamming,
+                )),
+                cbuf: Vec::new(),
+            }
+        };
+        let (demod, bits): (Demod, Bits) = match cfg.mode {
+            Mode::Qpsk2400 => (psk_chain(cfg), ax25(false)),
+            Mode::Bpsk | Mode::Qpsk => (psk_chain(cfg), ax25(cfg.psk_or_default().scrambler)),
             Mode::Afsk1200 => (afsk(1200.0, 2200.0, 1200.0), ax25(false)),
             Mode::V23 => (afsk(1300.0, 2100.0, 1200.0), ax25(false)),
             Mode::Afsk300 => (afsk(1600.0, 1800.0, 300.0), ax25(false)),
@@ -387,6 +536,20 @@ impl ChannelRx {
         }
         self.audio.clear();
         match &mut fe.kind {
+            FrontEnd::Complex => {
+                let bb = std::mem::take(&mut fe.baseband);
+                self.clock += bb.len() as u64;
+                self.soft.clear();
+                self.demod.process_complex(&bb, &mut self.soft);
+                if let Some(f) = self.front.as_mut() {
+                    f.baseband = bb;
+                }
+                if let Demod::Psk { psk, .. } = &self.demod {
+                    self.freq_offset = psk.freq_offset();
+                }
+                self.decode_soft(out);
+                return;
+            }
             FrontEnd::Fm(disc, dev) => {
                 disc.process(&fe.baseband, &mut self.audio);
                 if self.demod.dcd() && !self.audio.is_empty() {
@@ -429,6 +592,14 @@ impl ChannelRx {
         self.clock += audio.len() as u64;
         self.soft.clear();
         self.demod.process(audio, &mut self.soft);
+        if let Demod::Psk { psk, .. } = &self.demod {
+            self.freq_offset = psk.freq_offset();
+        }
+        self.decode_soft(out);
+    }
+
+    /// Soft bits → hard bits → framing decoders → de-duplicated frames.
+    fn decode_soft(&mut self, out: &mut Vec<Frame>) {
         self.hard.clear();
         self.hard.extend(self.soft.iter().map(|&b| modem::hard(b)));
 
@@ -445,6 +616,9 @@ impl ChannelRx {
             Bits::Ax25 {
                 descrambler,
                 nrzi,
+                differential,
+                integ,
+                abs_bits,
                 hdlc,
                 fx25,
                 il2p,
@@ -454,7 +628,18 @@ impl ChannelRx {
                 let (fxc0, ilc0) = (fx25.corrected_bytes, il2p.corrected_symbols);
                 // IL2P sees raw bits.
                 let n0 = self.raw_frames.len();
-                il2p.push(&self.hard, &mut self.raw_frames);
+                if *differential {
+                    // IL2P needs absolute bits: integrate the phase flips (polarity is
+                    // resolved by IL2P's inverted-sync detection).
+                    abs_bits.clear();
+                    for &b in &self.hard {
+                        *integ ^= b;
+                        abs_bits.push(*integ);
+                    }
+                    il2p.push(abs_bits, &mut self.raw_frames);
+                } else {
+                    il2p.push(&self.hard, &mut self.raw_frames);
+                }
                 self.raw_src.resize(self.raw_frames.len(), 2);
                 self.stats.il2p += (self.raw_frames.len() - n0) as u64;
                 // HDLC + FX.25 see descrambled, NRZI-decoded bits.
@@ -464,7 +649,7 @@ impl ChannelRx {
                         Some(d) => d.bit(b),
                         None => b,
                     };
-                    data.push(nrzi.bit(b));
+                    data.push(if *differential { 1 - b } else { nrzi.bit(b) });
                 }
                 let n1 = self.raw_frames.len();
                 fx25.push(data, &mut self.raw_frames);

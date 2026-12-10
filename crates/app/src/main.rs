@@ -91,6 +91,12 @@ struct Cli {
     #[arg(long = "gmsk", value_name = "KEY=VALUE")]
     gmsk: Vec<String>,
 
+    /// PSK setting for the first channel (bpsk/qpsk), repeatable: --psk baud=1200
+    /// --psk audio_carrier=1500 (keys: baud, scrambler, rrc_beta, freq_tolerance, audio_carrier,
+    /// differential).
+    #[arg(long = "psk", value_name = "KEY=VALUE")]
+    psk: Vec<String>,
+
     /// rigctld-compatible server port for the first channel (Gpredict Doppler control), e.g. 4532.
     #[arg(long, value_name = "PORT")]
     rigctl_port: Option<u16>,
@@ -292,6 +298,19 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
                 &cli.gmsk,
                 &[],
             )?);
+        }
+        if !cli.psk.is_empty() {
+            if !matches!(ch.mode, Mode::Bpsk | Mode::Qpsk) {
+                bail!("--psk needs --mode bpsk or --mode qpsk");
+            }
+            ch.psk = Some(merge_settings(
+                ch.psk.clone().unwrap_or_default(),
+                &cli.psk,
+                &[],
+            )?);
+        }
+        if matches!(ch.mode, Mode::Bpsk | Mode::Qpsk) && ch.psk.is_none() {
+            ch.psk = Some(Default::default());
         }
         if ch.mode == Mode::Sx127x && ch.sx127x.is_none() {
             ch.sx127x = Some(Default::default());

@@ -88,8 +88,47 @@ fn parse_address(b: &[u8]) -> Result<(Address, bool), ParseError> {
 }
 
 impl Ax25Frame {
-    /// Parse a frame without FCS.
+    /// Parse a frame without FCS. Frames whose address-extension bits are wrong (seen from
+    /// some satellites) are retried assuming exactly two addresses.
     pub fn parse(data: &[u8]) -> Result<Self, ParseError> {
+        Self::parse_strict(data).or_else(|e| Self::parse_two_addresses(data).ok_or(e))
+    }
+
+    fn parse_two_addresses(data: &[u8]) -> Option<Self> {
+        if data.len() < 15 {
+            return None;
+        }
+        let (dest, _) = parse_address(&data[0..7]).ok()?;
+        let (src, _) = parse_address(&data[7..14]).ok()?;
+        let control = data[14];
+        let mut pos = 15;
+        let kind = if control & 1 == 0 {
+            FrameKind::I
+        } else if control & 3 == 1 {
+            FrameKind::S
+        } else if control & !0x10 == 0x03 {
+            FrameKind::Ui
+        } else {
+            FrameKind::U
+        };
+        let pid = if matches!(kind, FrameKind::I | FrameKind::Ui) && pos < data.len() {
+            pos += 1;
+            Some(data[pos - 1])
+        } else {
+            None
+        };
+        Some(Self {
+            dest,
+            src,
+            digis: Vec::new(),
+            control,
+            kind,
+            pid,
+            info: data[pos..].to_vec(),
+        })
+    }
+
+    fn parse_strict(data: &[u8]) -> Result<Self, ParseError> {
         if data.len() < 15 {
             return Err(ParseError::TooShort);
         }

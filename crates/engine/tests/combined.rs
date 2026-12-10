@@ -163,3 +163,32 @@ fn real_satellite_recordings() {
         }
     }
 }
+
+/// Real BPSK 1200 satellites (SSB audio). Carriers measured from the recordings (squaring).
+#[test]
+#[ignore]
+fn real_bpsk_satellites() {
+    for (file, carrier, call) in [
+        ("picsat", 1463.5, "PICSAT-2"),
+        ("gr01", 1400.6, "SZ7DUT"),
+        ("kr01", 1478.7, "ON01KR"),
+    ] {
+        let (audio, rate) = read_audio(&root().join(format!("sat/{file}.wav")), 60.0);
+        let mut cfg = ChannelConfig::new(Mode::Bpsk);
+        cfg.psk = Some(config::PskConfig {
+            audio_carrier: carrier,
+            ..Default::default()
+        });
+        let mut ch = ChannelRx::for_audio(&cfg, rate);
+        let mut frames = Vec::new();
+        ch.process_audio(&audio, &mut frames);
+        assert!(!frames.is_empty(), "{file}: nothing decoded");
+        let f = framing::ax25::Ax25Frame::parse(&frames[0].data).unwrap();
+        assert!(
+            f.src.to_string() == call || f.dest.to_string() == call,
+            "{file}: {}",
+            f.to_tnc2()
+        );
+        println!("{file}: {}", &f.to_tnc2()[..50.min(f.to_tnc2().len())]);
+    }
+}

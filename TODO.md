@@ -114,13 +114,16 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 
 ### P4 — PSK
 
-- [ ] Costas loop, RRC filters, Gardner / M&M clock recovery
-- [ ] Audio-PSK (SoundModem-compatible) BPSK 300–2400, QPSK 2400–4800 — RX + TX
+- [x] Costas loop, RRC filters, Gardner clock recovery (cubic interpolation), FLL, squelch-gated loops
+- [x] Audio-PSK: Dire Wolf-compatible QPSK 2400 (V.26B, 1800 Hz) RX + TX — RX 86 vs Dire Wolf 81 on its reference; Dire Wolf decodes our TX 10/10
+- [ ] Audio-PSK SoundModem modes: BPSK 300–2400, QPSK 3600/4800 (need SoundModem's tone plan)
 - [ ] Derive and document exact SoundModem PSK waveform; verify against real SoundModem
-- [ ] RF-PSK BPSK + QPSK, user-selectable baud, optional differential coding — RX + TX
-- [ ] Constellation scope
-- [ ] IL2P/FX.25 over PSK modes
+- [x] RF-PSK BPSK (coherent or differential detection) + differential QPSK, user-selectable baud — RX + TX; real PicSat / GR01 / KR01 BPSK 1200 recordings decode
+- [ ] PSK: coarse carrier acquisition (FFT of the squared signal) to widen pull-in beyond ~±80 Hz at 1200 Bd
+- [x] Constellation scope (GUI Scope panel switches to I/Q scatter for PSK channels)
+- [x] IL2P/FX.25 over PSK modes (TX→RX loopback for all framings; differential BPSK re-integrates bits for IL2P)
 - **Done when:** QPSK 2400 interoperates with SoundModem both ways; RF-BPSK satellite recording decodes.
+  Status: RF-BPSK satellite recordings decode ✅; QPSK 2400 interoperates with **Dire Wolf** both ways ✅; SoundModem check pending (needs a SoundModem reference recording or an install).
 
 ### P5 — Satellite framing
 

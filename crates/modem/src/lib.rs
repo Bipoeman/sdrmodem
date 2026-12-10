@@ -6,6 +6,7 @@
 pub mod afsk;
 pub mod fsk;
 pub mod pll;
+pub mod psk;
 
 /// Soft line bit: sign = decision, magnitude = confidence.
 pub type SoftBit = f32;

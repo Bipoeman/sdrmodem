@@ -174,6 +174,8 @@ impl Default for DeviceStatus {
 pub struct ScopeFrame {
     pub seq: u64,
     pub channel: Option<usize>,
+    /// PSK channels deliver constellation points (I, Q); others eye-diagram points.
+    pub constellation: bool,
     /// [position within the symbol 0..1 (sampling instant at 0.5), value ≈ -1..1]
     pub points: Vec<[f32; 2]>,
 }
