@@ -129,10 +129,11 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 
 - [x] Raw sync-word frames: SX127x engine (sync word, fixed/variable length, CRC, PN9) and GomSpace AX100 mode 5 (RS) / mode 6 (ASM+Golay) → opaque KISS frames (`framing = "ax100_rs" | "ax100_asm"`)
 - [x] CCSDS Reed-Solomon (255,223, conventional basis), CCSDS randomizer, Golay (24,12)
-- [ ] CCSDS convolutional (k=7 r=1/2 Viterbi) + dual-basis RS → "CCSDS Concatenated" (BY70-1, TRISAT, KS-1Q) and AX100 Viterbi flag (VZLUSAT-2?)
+- [x] CCSDS convolutional (K=7 r=1/2 soft Viterbi, CCSDS / NASA-DSN), dual-basis RS, interleaving, differential precoding → `framing = "ccsds_concat"`; TRISAT (5), BY70-1 (3), KS-1Q (1) decode
+- [ ] AX100 Viterbi flag (VZLUSAT-2), other gr-satellites framings (Mobitex, AO-40 FEC, NGHam, …)
 - [x] Satellite recording test set (gr-satellites recordings, `scripts/fetch-sat-recordings.sh`): 15 satellites
 - **Done when:** at least two non-AX.25 satellites decode from recordings.
-  ✅ Done: 10 AX100 satellites decode (TY-2, FACSAT-1, AISTECHSAT-3, 1KUNS-PF, Delphini-1, SPOOQY-1, InnoSat-2, CA03, TW-1C, GOMX-3) — `--test combined real_ax100_satellites`.
+  ✅ Done: 13 non-AX.25 satellites decode — 10 AX100 (TY-2, FACSAT-1, AISTECHSAT-3, 1KUNS-PF, Delphini-1, SPOOQY-1, InnoSat-2, CA03, TW-1C, GOMX-3) + 3 CCSDS concatenated (TRISAT, BY70-1, KS-1Q) — `--test combined`.
 
 ---
 

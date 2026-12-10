@@ -181,6 +181,40 @@ pub enum RxFraming {
     /// GomSpace AX100 mode 6: ASM + Golay length field, CCSDS scrambler + Reed-Solomon.
     #[serde(alias = "ax100-asm", alias = "ax100_asm_golay")]
     Ax100Asm,
+    /// CCSDS concatenated: K=7 r=1/2 convolutional + ASM + randomizer + RS. Settings in `[ccsds]`.
+    #[serde(alias = "ccsds-concat", alias = "ccsds_concatenated")]
+    CcsdsConcat,
+}
+
+/// CCSDS concatenated framing settings (`framing = "ccsds_concat"`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CcsdsConfig {
+    /// Data bytes per frame (223 for a full RS codeword).
+    pub frame_size: usize,
+    /// "dual" (CCSDS standard) or "conventional".
+    pub rs_basis: String,
+    /// "ccsds" or "nasa-dsn" convolutional symbol order.
+    pub convolutional: String,
+    /// Differential precoding of the data (decoded after Viterbi).
+    pub differential: bool,
+    pub scrambler: bool,
+    pub rs: bool,
+    pub interleave: usize,
+}
+
+impl Default for CcsdsConfig {
+    fn default() -> Self {
+        Self {
+            frame_size: 223,
+            rs_basis: "dual".into(),
+            convolutional: "ccsds".into(),
+            differential: false,
+            scrambler: true,
+            rs: true,
+            interleave: 1,
+        }
+    }
 }
 
 /// Link-layer framing used for transmission (reception always decodes all of them).
@@ -327,6 +361,9 @@ pub struct ChannelConfig {
     /// Receive framing (default AX.25 family). Satellites with GomSpace radios use AX100.
     #[serde(default, skip_serializing_if = "is_default_framing")]
     pub framing: RxFraming,
+    /// Settings for `framing = "ccsds_concat"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ccsds: Option<CcsdsConfig>,
     /// Settings for `mode = "bpsk"` / `"qpsk"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psk: Option<PskConfig>,
@@ -482,6 +519,7 @@ impl ChannelConfig {
             gmsk: (mode == Mode::Gmsk).then(GmskConfig::default),
             psk: matches!(mode, Mode::Bpsk | Mode::Qpsk).then(PskConfig::default),
             framing: RxFraming::Ax25,
+            ccsds: None,
             afc: false,
             afc_range: default_afc_range(),
             tx_freq: None,

@@ -95,6 +95,11 @@ struct Cli {
     #[arg(long, value_name = "FRAMING")]
     framing: Option<String>,
 
+    /// CCSDS concatenated setting (with --framing ccsds_concat), repeatable:
+    /// --ccsds frame_size=223 --ccsds rs_basis=dual --ccsds convolutional=nasa-dsn
+    #[arg(long = "ccsds", value_name = "KEY=VALUE")]
+    ccsds: Vec<String>,
+
     /// PSK setting for the first channel (bpsk/qpsk), repeatable: --psk baud=1200
     /// --psk audio_carrier=1500 (keys: baud, scrambler, rrc_beta, freq_tolerance, audio_carrier,
     /// differential).
@@ -326,6 +331,13 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
             ch.framing = toml::Value::String(f.to_ascii_lowercase())
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("--framing: use ax25, ax100_rs or ax100_asm"))?;
+        }
+        if !cli.ccsds.is_empty() {
+            ch.ccsds = Some(merge_settings(
+                ch.ccsds.clone().unwrap_or_default(),
+                &cli.ccsds,
+                &["rs_basis", "convolutional"],
+            )?);
         }
         if cli.afc {
             ch.afc = true;

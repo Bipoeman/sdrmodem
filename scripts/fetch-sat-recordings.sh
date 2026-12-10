@@ -9,7 +9,8 @@ mkdir -p "$DEST"
 cd "$DEST"
 # name  sha256
 # us01/irazu: 9600 FSK AX.25+G3RUH; gr01/kr01/picsat: 1200 BPSK SSB audio AX.25+G3RUH;
-# the rest: GomSpace AX100 (ASM+Golay or RS) FSK, FM-discriminator audio
+# AX100 sats: GomSpace AX100 (ASM+Golay or RS) FSK, FM-discriminator audio;
+# trisat/ks_1q (FSK) and by701 (BPSK 9600 SSB audio): CCSDS concatenated (Viterbi + RS)
 while read -r name sum; do
   [ -f "$name.wav" ] || curl -fL --retry 3 -o "$name.wav" "$BASE/$name.wav"
   echo "$sum  $name.wav" | sha256sum -c -
@@ -29,4 +30,7 @@ innosat_2 bcd5f4f1373efd9170c0fe90ea8f104061ecfefc6f58ea5fc64ad69bd49b8b8a
 ca03_9k6 5d9d439c44f29ca3938ecc8f289c7549ee900e1096f08df7342f45ecbe3538f6
 tw_1c b7c167361fed9a08a3a5a5550076ca91f4f8450b58f2ca0e559ffe19468c140b
 gomx_3 a2243d23ff145d8a4a164fba6fbde6e17f68c53da35aae8cfd13290a8bc7e020
+trisat 9b72492c561835b69533bda3ccd0cf2b9ab6883b095f3b2db3b982f636b0c70f
+ks_1q f2dc4dea525b7829bcc8341c06d2271be324cbc0a56971f70744c28f72d42be6
+by701 e6c866c7dfcb2d8a46864fb056fb945fe220b333cd766e1c01ac8857ef574ccb
 LIST

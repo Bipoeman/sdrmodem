@@ -2,6 +2,7 @@
 
 pub mod ax25;
 pub mod ccsds;
+pub mod conv;
 pub mod crc;
 pub mod fx25;
 pub mod hdlc;

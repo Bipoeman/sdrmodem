@@ -231,3 +231,62 @@ fn real_ax100_satellites() {
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+/// CCSDS concatenated (Viterbi + RS) satellites.
+#[test]
+#[ignore]
+fn real_ccsds_concatenated_satellites() {
+    use config::{CcsdsConfig, PskConfig, RxFraming};
+    let mut failures = Vec::new();
+    // TRISAT: FSK 9766, NASA-DSN code, dual basis.
+    let mut trisat = ChannelConfig::new(Mode::Gmsk);
+    trisat.gmsk = Some(GmskConfig {
+        baud: 9766.0,
+        scrambler: false,
+        ..Default::default()
+    });
+    trisat.framing = RxFraming::CcsdsConcat;
+    trisat.ccsds = Some(CcsdsConfig {
+        convolutional: "nasa-dsn".into(),
+        ..Default::default()
+    });
+    // KS-1Q: FSK 20000, CCSDS code, dual basis.
+    let mut ks1q = ChannelConfig::new(Mode::Gmsk);
+    ks1q.gmsk = Some(GmskConfig {
+        baud: 20000.0,
+        scrambler: false,
+        ..Default::default()
+    });
+    ks1q.framing = RxFraming::CcsdsConcat;
+    // BY70-1: BPSK 9600 (SSB audio, carrier ≈ 11.08 kHz), differential precoding, conventional RS, 114 B.
+    let mut by701 = ChannelConfig::new(Mode::Bpsk);
+    by701.psk = Some(PskConfig {
+        baud: 9600.0,
+        differential: false,
+        scrambler: false,
+        audio_carrier: 11_076.4,
+        ..Default::default()
+    });
+    by701.framing = RxFraming::CcsdsConcat;
+    by701.ccsds = Some(CcsdsConfig {
+        frame_size: 114,
+        rs_basis: "conventional".into(),
+        differential: true,
+        ..Default::default()
+    });
+    for (file, cfg, min) in [
+        ("trisat", trisat, 5),
+        ("ks_1q", ks1q, 1),
+        ("by701", by701, 3),
+    ] {
+        let (audio, rate) = read_audio(&root().join(format!("sat/{file}.wav")), 120.0);
+        let mut ch = ChannelRx::for_audio(&cfg, rate);
+        let mut frames = Vec::new();
+        ch.process_audio(&audio, &mut frames);
+        println!("{file:<8}: {} frames", frames.len());
+        if frames.len() < min {
+            failures.push(format!("{file}: {} < {min}", frames.len()));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}

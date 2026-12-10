@@ -58,6 +58,9 @@ cargo test --release -p sdrmodem-engine --test genref -- --ignored --nocapture
 | ty_2, facsat_1, aistechsat3, delphini1, spooqy_1 | GomSpace AX100 ASM+Golay | 9600 FSK | 3 / 8 / 5 / 23 / 8 frames (`gmsk` + `framing = "ax100_asm"`) |
 | 1kuns_pf, innosat_2 | AX100 ASM+Golay | 1200 / 4800 FSK | 2 / 7 frames |
 | ca03_9k6, tw_1c, gomx_3 | AX100 RS (mode 5) | 9600 / 4800 / 19200 FSK | 9 / 3 / 2 frames (`framing = "ax100_rs"`) |
+| trisat | CCSDS concatenated, NASA-DSN, dual basis | 9766 FSK | 5 frames (`framing = "ccsds_concat"`) |
+| ks_1q | CCSDS concatenated, dual basis | 20000 FSK | 1 frame |
+| by701 | CCSDS concatenated, differential, conventional RS, 114 B | 9600 BPSK SSB audio (carrier ≈ 11.08 kHz) | 3 frames |
 
 ```
 cargo test --release -p sdrmodem-engine --test combined -- --ignored --nocapture

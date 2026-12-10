@@ -19,6 +19,7 @@ use dsp::nco::Nco;
 use dsp::resample::MultiStageDecimator;
 use dsp::C32;
 use framing::ccsds::{Ax100Deframer, Ax100Mode};
+use framing::conv::{ConcatDeframer, ConcatParams, ConvCode};
 use framing::fx25::Fx25Receiver;
 use framing::hdlc::HdlcDeframer;
 use framing::il2p::Il2pReceiver;
@@ -280,6 +281,25 @@ enum Bits {
         deframer: Ax100Deframer,
         data: Vec<u8>,
     },
+    /// Works on soft symbols (Viterbi).
+    Concat(Box<ConcatDeframer>),
+}
+
+fn concat_params(cfg: &ChannelConfig) -> ConcatParams {
+    let c = cfg.ccsds.clone().unwrap_or_default();
+    ConcatParams {
+        code: if c.convolutional.to_ascii_lowercase().contains("nasa") {
+            ConvCode::NasaDsn
+        } else {
+            ConvCode::Ccsds
+        },
+        frame_size: c.frame_size.clamp(1, 223),
+        dual_basis: !c.rs_basis.eq_ignore_ascii_case("conventional"),
+        differential: c.differential,
+        scrambler: c.scrambler,
+        rs: c.rs,
+        interleave: c.interleave.clamp(1, 8),
+    }
 }
 
 struct IqFrontEnd {
@@ -466,6 +486,9 @@ impl ChannelRx {
             (config::RxFraming::Ax25, _) => bits,
             (config::RxFraming::Ax100Rs, _) => ax100(Ax100Mode::Rs),
             (config::RxFraming::Ax100Asm, _) => ax100(Ax100Mode::AsmGolay),
+            (config::RxFraming::CcsdsConcat, _) => {
+                Bits::Concat(Box::new(ConcatDeframer::new(concat_params(cfg))))
+            }
         };
         Self {
             front,
@@ -623,6 +646,14 @@ impl ChannelRx {
         self.raw_frames.clear();
         self.raw_src.clear();
         match &mut self.bits {
+            Bits::Concat(d) => {
+                let (g0, f0, c0) = (d.good, d.failed, d.corrected);
+                d.push(&self.soft, &mut self.raw_frames);
+                self.raw_src.resize(self.raw_frames.len(), 3);
+                self.stats.raw += d.good - g0;
+                self.stats.bad += d.failed - f0;
+                self.stats.corrected += d.corrected - c0;
+            }
             Bits::Ax100 {
                 descrambler,
                 deframer,
