@@ -192,3 +192,42 @@ fn real_bpsk_satellites() {
         println!("{file}: {}", &f.to_tnc2()[..50.min(f.to_tnc2().len())]);
     }
 }
+
+/// Non-AX.25 satellites with GomSpace AX100 radios (P5 acceptance). Minimum frame counts are
+/// what sdrmodem decoded when the test was written (every frame passes Reed-Solomon).
+#[test]
+#[ignore]
+fn real_ax100_satellites() {
+    use config::RxFraming;
+    let cases: &[(&str, f64, RxFraming, usize)] = &[
+        ("ty_2", 9600.0, RxFraming::Ax100Asm, 3),
+        ("facsat_1", 9600.0, RxFraming::Ax100Asm, 8),
+        ("aistechsat3", 9600.0, RxFraming::Ax100Asm, 5),
+        ("1kuns_pf", 1200.0, RxFraming::Ax100Asm, 2),
+        ("delphini1", 9600.0, RxFraming::Ax100Asm, 20),
+        ("spooqy_1", 9600.0, RxFraming::Ax100Asm, 8),
+        ("innosat_2", 4800.0, RxFraming::Ax100Asm, 7),
+        ("ca03_9k6", 9600.0, RxFraming::Ax100Rs, 9),
+        ("tw_1c", 4800.0, RxFraming::Ax100Rs, 3),
+        ("gomx_3", 19200.0, RxFraming::Ax100Rs, 2),
+    ];
+    let mut failures = Vec::new();
+    for &(file, baud, framing, min) in cases {
+        let (audio, rate) = read_audio(&root().join(format!("sat/{file}.wav")), 120.0);
+        let mut cfg = ChannelConfig::new(Mode::Gmsk);
+        cfg.gmsk = Some(GmskConfig {
+            baud,
+            scrambler: false,
+            ..Default::default()
+        });
+        cfg.framing = framing;
+        let mut ch = ChannelRx::for_audio(&cfg, rate);
+        let mut frames = Vec::new();
+        ch.process_audio(&audio, &mut frames);
+        println!("{file:<12} {baud:>6} {framing:?}: {} frames", frames.len());
+        if frames.len() < min {
+            failures.push(format!("{file}: {} < {min}", frames.len()));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}

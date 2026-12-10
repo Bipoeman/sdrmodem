@@ -91,6 +91,10 @@ struct Cli {
     #[arg(long = "gmsk", value_name = "KEY=VALUE")]
     gmsk: Vec<String>,
 
+    /// Receive framing for the first channel: ax25 (default), ax100_rs, ax100_asm.
+    #[arg(long, value_name = "FRAMING")]
+    framing: Option<String>,
+
     /// PSK setting for the first channel (bpsk/qpsk), repeatable: --psk baud=1200
     /// --psk audio_carrier=1500 (keys: baud, scrambler, rrc_beta, freq_tolerance, audio_carrier,
     /// differential).
@@ -317,6 +321,11 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
         }
         if ch.mode == Mode::Gmsk && ch.gmsk.is_none() {
             ch.gmsk = Some(Default::default());
+        }
+        if let Some(f) = &cli.framing {
+            ch.framing = toml::Value::String(f.to_ascii_lowercase())
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("--framing: use ax25, ax100_rs or ax100_asm"))?;
         }
         if cli.afc {
             ch.afc = true;

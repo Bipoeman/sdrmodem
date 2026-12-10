@@ -1026,7 +1026,7 @@ impl DeviceRunner {
             for f in frames.drain(..) {
                 ch.frames += 1;
                 ch.kiss.broadcast(&f.data);
-                let tnc2 = if ch.cfg.mode.is_ax25() {
+                let tnc2 = if ch.cfg.mode.is_ax25() && ch.cfg.framing == config::RxFraming::Ax25 {
                     Ax25Frame::parse(&f.data).ok().map(|a| a.to_tnc2())
                 } else {
                     None

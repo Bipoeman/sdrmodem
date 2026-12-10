@@ -1,6 +1,7 @@
 //! Link-layer framing for sdrmodem: CRC, HDLC (NRZI, bit stuffing), AX.25.
 
 pub mod ax25;
+pub mod ccsds;
 pub mod crc;
 pub mod fx25;
 pub mod hdlc;

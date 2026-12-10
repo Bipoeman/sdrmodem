@@ -18,6 +18,7 @@ use dsp::fm::FmDiscriminator;
 use dsp::nco::Nco;
 use dsp::resample::MultiStageDecimator;
 use dsp::C32;
+use framing::ccsds::{Ax100Deframer, Ax100Mode};
 use framing::fx25::Fx25Receiver;
 use framing::hdlc::HdlcDeframer;
 use framing::il2p::Il2pReceiver;
@@ -274,6 +275,11 @@ enum Bits {
         data: Vec<u8>,
     },
     Sx127x(Sx127xDeframer),
+    Ax100 {
+        descrambler: Option<G3ruhDescrambler>,
+        deframer: Ax100Deframer,
+        data: Vec<u8>,
+    },
 }
 
 struct IqFrontEnd {
@@ -426,6 +432,11 @@ impl ChannelRx {
                 cbuf: Vec::new(),
             }
         };
+        let ax100 = |mode: Ax100Mode| Bits::Ax100 {
+            descrambler: (mode == Ax100Mode::Rs).then(G3ruhDescrambler::default),
+            deframer: Ax100Deframer::new(mode),
+            data: Vec::new(),
+        };
         let (demod, bits): (Demod, Bits) = match cfg.mode {
             Mode::Qpsk2400 => (psk_chain(cfg), ax25(false)),
             Mode::Bpsk | Mode::Qpsk => (psk_chain(cfg), ax25(cfg.psk_or_default().scrambler)),
@@ -449,6 +460,12 @@ impl ChannelRx {
                     Bits::Sx127x(Sx127xDeframer::new(sx127x_format(cfg))),
                 )
             }
+        };
+        let bits = match (cfg.framing, cfg.mode) {
+            (_, Mode::Sx127x) => bits,
+            (config::RxFraming::Ax25, _) => bits,
+            (config::RxFraming::Ax100Rs, _) => ax100(Ax100Mode::Rs),
+            (config::RxFraming::Ax100Asm, _) => ax100(Ax100Mode::AsmGolay),
         };
         Self {
             front,
@@ -606,6 +623,25 @@ impl ChannelRx {
         self.raw_frames.clear();
         self.raw_src.clear();
         match &mut self.bits {
+            Bits::Ax100 {
+                descrambler,
+                deframer,
+                data,
+            } => {
+                let (f0, g0, c0) = (deframer.failed, deframer.good, deframer.corrected);
+                data.clear();
+                for &b in &self.hard {
+                    data.push(match descrambler {
+                        Some(d) => d.bit(b),
+                        None => b,
+                    });
+                }
+                deframer.push(data, &mut self.raw_frames);
+                self.raw_src.resize(self.raw_frames.len(), 3);
+                self.stats.raw += deframer.good - g0;
+                self.stats.bad += deframer.failed - f0;
+                self.stats.corrected += deframer.corrected - c0;
+            }
             Bits::Sx127x(d) => {
                 let before = d.bad_crc;
                 d.push(&self.hard, &mut self.raw_frames);

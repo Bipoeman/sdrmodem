@@ -55,6 +55,9 @@ cargo test --release -p sdrmodem-engine --test genref -- --ignored --nocapture
 | picsat.wav | PicSat (PICSAT-2) | 1200 BPSK SSB audio, carrier 1463.5 Hz | decodes (bpsk) |
 | gr01.wav | GR01 (SZ7DUT) | 1200 BPSK SSB audio, carrier 1400.6 Hz | decodes (bpsk) |
 | kr01.wav | KR01 (ON01KR) | 1200 BPSK SSB audio, carrier 1478.7 Hz | decodes (bpsk) |
+| ty_2, facsat_1, aistechsat3, delphini1, spooqy_1 | GomSpace AX100 ASM+Golay | 9600 FSK | 3 / 8 / 5 / 23 / 8 frames (`gmsk` + `framing = "ax100_asm"`) |
+| 1kuns_pf, innosat_2 | AX100 ASM+Golay | 1200 / 4800 FSK | 2 / 7 frames |
+| ca03_9k6, tw_1c, gomx_3 | AX100 RS (mode 5) | 9600 / 4800 / 19200 FSK | 9 / 3 / 2 frames (`framing = "ax100_rs"`) |
 
 ```
 cargo test --release -p sdrmodem-engine --test combined -- --ignored --nocapture

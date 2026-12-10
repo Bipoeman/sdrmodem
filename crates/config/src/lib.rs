@@ -168,6 +168,21 @@ impl std::str::FromStr for Mode {
     }
 }
 
+/// Receive framing (link layer) for the FSK/PSK modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RxFraming {
+    /// AX.25 + FX.25 + IL2P (all decoded in parallel).
+    #[default]
+    Ax25,
+    /// GomSpace AX100 mode 5: G3RUH-scrambled, length byte + CCSDS Reed-Solomon.
+    #[serde(alias = "ax100-rs")]
+    Ax100Rs,
+    /// GomSpace AX100 mode 6: ASM + Golay length field, CCSDS scrambler + Reed-Solomon.
+    #[serde(alias = "ax100-asm", alias = "ax100_asm_golay")]
+    Ax100Asm,
+}
+
 /// Link-layer framing used for transmission (reception always decodes all of them).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -309,6 +324,9 @@ pub struct ChannelConfig {
     /// Settings for `mode = "gmsk"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gmsk: Option<GmskConfig>,
+    /// Receive framing (default AX.25 family). Satellites with GomSpace radios use AX100.
+    #[serde(default, skip_serializing_if = "is_default_framing")]
+    pub framing: RxFraming,
     /// Settings for `mode = "bpsk"` / `"qpsk"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psk: Option<PskConfig>,
@@ -330,6 +348,10 @@ pub struct ChannelConfig {
     /// Transmit settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tx: Option<TxConfig>,
+}
+
+fn is_default_framing(f: &RxFraming) -> bool {
+    *f == RxFraming::Ax25
 }
 
 fn default_afc_range() -> f64 {
@@ -459,6 +481,7 @@ impl ChannelConfig {
             sx127x: (mode == Mode::Sx127x).then(Sx127xConfig::default),
             gmsk: (mode == Mode::Gmsk).then(GmskConfig::default),
             psk: matches!(mode, Mode::Bpsk | Mode::Qpsk).then(PskConfig::default),
+            framing: RxFraming::Ax25,
             afc: false,
             afc_range: default_afc_range(),
             tx_freq: None,

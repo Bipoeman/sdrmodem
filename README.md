@@ -94,7 +94,11 @@ sdrmodem --headless --device pluto --serial ip:192.168.2.1 --freq 144.39M --tx-a
 The GUI shows a constellation for PSK channels. SoundModem's own PSK modes still need a
 SoundModem recording to check against.
 
-Not yet: CCSDS (P5).
+**P5 (satellite framing) is mostly done.**
+
+- **GomSpace AX100 framings:** both are decoded (`framing = "ax100_asm"` and `"ax100_rs"`) using CCSDS Reed-Solomon, the CCSDS randomizer and Golay.
+- **Real recordings:** 10 non-AX.25 satellites decode from real recordings.
+- **Still missing:** CCSDS convolutional (Viterbi) coding.
 
 ## Build
 
