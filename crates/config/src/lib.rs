@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_KISS_PORT: u16 = 8001;
 pub const APP_DIR: &str = "sdrmodem";
+/// Default distance between the device centre and the first channel (live devices).
+pub const CENTER_OFFSET_HZ: f64 = 250_000.0;
 
 #[derive(thiserror::Error, Debug)]
 pub enum ConfigError {
@@ -246,8 +248,9 @@ impl Profile {
                 return Err(ConfigError::Invalid("file device needs 'input'".into()));
             }
             if d.kind != DeviceKind::File && d.center_freq.is_none() {
-                // Default the centre to the first channel frequency.
-                d.center_freq = d.channels.iter().find_map(|c| c.freq);
+                // Default the centre 250 kHz above the first channel, so the channel stays clear
+                // of the DC spike that zero-IF receivers (RTL-SDR) have at the centre.
+                d.center_freq = d.channels.iter().find_map(|c| c.freq).map(|f| f + CENTER_OFFSET_HZ);
                 if d.center_freq.is_none() {
                     return Err(ConfigError::Invalid(format!(
                         "device '{}' needs center_freq (or a channel freq)",
@@ -394,6 +397,17 @@ mod tests {
         // Round trip.
         let again: Profile = toml::from_str(&p.to_toml()).unwrap();
         assert_eq!(again, p);
+    }
+
+    #[test]
+    fn live_center_defaults_off_channel() {
+        let mut d = DeviceConfig::new(DeviceKind::Rtlsdr);
+        let mut c = ChannelConfig::new(Mode::Afsk1200);
+        c.freq = Some(144_390_000.0);
+        d.channels.push(c);
+        let mut p = Profile { devices: vec![d] };
+        p.finalize().unwrap();
+        assert_eq!(p.devices[0].center_freq, Some(144_640_000.0));
     }
 
     #[test]
