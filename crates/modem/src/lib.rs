@@ -14,6 +14,10 @@ pub trait AudioDemodulator: Send {
     /// Sample rate this demodulator was built for.
     fn sample_rate(&self) -> f64;
     fn process(&mut self, audio: &[f32], out: &mut Vec<SoftBit>);
+    /// Data carrier detect: the symbol clock is locked onto something that looks like data.
+    fn dcd(&self) -> bool {
+        false
+    }
 }
 
 /// A modulator producing real (audio) samples from line bits.

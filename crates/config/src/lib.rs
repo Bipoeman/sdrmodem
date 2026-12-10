@@ -18,6 +18,7 @@
 //! kiss_port = 8001
 //! ```
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
@@ -154,6 +155,15 @@ pub struct DeviceConfig {
     pub sample_rate: Option<f64>,
     #[serde(default)]
     pub center_freq: Option<f64>,
+    /// Live devices: select by serial number (exact or suffix match).
+    #[serde(default)]
+    pub serial: Option<String>,
+    /// Live devices: select by enumeration index (when no serial is given).
+    #[serde(default)]
+    pub index: Option<u32>,
+    /// Backend-specific settings (gains, bias-tee, ...). See `sdrmodem --list-devices -v`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, toml::Value>,
     #[serde(default, rename = "channel")]
     pub channels: Vec<ChannelConfig>,
 }
@@ -169,6 +179,9 @@ impl DeviceConfig {
             realtime: false,
             sample_rate: None,
             center_freq: None,
+            serial: None,
+            index: None,
+            params: BTreeMap::new(),
             channels: Vec::new(),
         }
     }
@@ -231,6 +244,16 @@ impl Profile {
             }
             if d.kind == DeviceKind::File && d.input.is_none() {
                 return Err(ConfigError::Invalid("file device needs 'input'".into()));
+            }
+            if d.kind != DeviceKind::File && d.center_freq.is_none() {
+                // Default the centre to the first channel frequency.
+                d.center_freq = d.channels.iter().find_map(|c| c.freq);
+                if d.center_freq.is_none() {
+                    return Err(ConfigError::Invalid(format!(
+                        "device '{}' needs center_freq (or a channel freq)",
+                        d.name.as_deref().unwrap_or("")
+                    )));
+                }
             }
             let dname = d.name.clone().unwrap_or_default();
             for (ci, c) in d.channels.iter_mut().enumerate() {

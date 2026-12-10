@@ -158,6 +158,10 @@ impl AudioDemodulator for AfskDemod {
         self.fs
     }
 
+    fn dcd(&self) -> bool {
+        self.pll.locked()
+    }
+
     fn process(&mut self, audio: &[f32], out: &mut Vec<SoftBit>) {
         for &x in audio {
             let d = self.discriminate(x);

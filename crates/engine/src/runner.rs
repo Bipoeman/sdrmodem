@@ -1,0 +1,847 @@
+//! One device and its channels, running on a dedicated DSP thread.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use config::{ChannelConfig, DeviceConfig, DeviceKind};
+use device::file::{FileOptions, FileSource};
+use device::{
+    DeviceControl, DeviceError, LiveOptions, ParamValue, SampleBuf, SampleSource, StreamInfo,
+    StreamKind,
+};
+use framing::ax25::Ax25Frame;
+use framing::Frame;
+use kiss::server::KissServer;
+
+use crate::channel::{channel_halfwidth, ChannelRx};
+use crate::spectrum::SpectrumAnalyzer;
+use crate::{ChannelStatus, DeviceStatus, DeviceTaps, EngineCmd, EngineEvent};
+
+/// Samples per processing block for file sources.
+const FILE_BLOCK: usize = 16_384;
+
+struct ChannelSlot {
+    cfg: ChannelConfig,
+    /// Absolute channel frequency (IQ sources); `center + offset` when only an offset is set.
+    freq: f64,
+    rx: ChannelRx,
+    kiss: KissServer,
+    frames: u64,
+    in_band: bool,
+}
+
+/// Runs one device and its channels.
+pub struct DeviceRunner {
+    name: String,
+    cfg: DeviceConfig,
+    source: Box<dyn SampleSource>,
+    control: Option<Arc<dyn DeviceControl>>,
+    info: StreamInfo,
+    channels: Vec<ChannelSlot>,
+    wait_for_client: bool,
+    taps: Arc<DeviceTaps>,
+    spectrum: Option<SpectrumAnalyzer>,
+    spectrum_cfg: (usize, f64, f32),
+    cmd_tx: Sender<EngineCmd>,
+    cmd_rx: Receiver<EngineCmd>,
+}
+
+pub struct RunnerStats {
+    pub device: String,
+    /// (channel name, frames decoded, frames failing FCS)
+    pub channels: Vec<(String, u64, u64)>,
+}
+
+/// Handle to a running device (one GUI tab).
+pub struct DeviceHandle {
+    pub name: String,
+    pub cmd: Sender<EngineCmd>,
+    pub taps: Arc<DeviceTaps>,
+    thread: Option<JoinHandle<Result<RunnerStats>>>,
+}
+
+impl DeviceHandle {
+    pub fn send(&self, cmd: EngineCmd) {
+        let _ = self.cmd.send(cmd);
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.thread
+            .as_ref()
+            .map(|t| t.is_finished())
+            .unwrap_or(true)
+    }
+
+    /// Ask the runner to stop and wait for it.
+    pub fn stop(mut self) -> Result<RunnerStats> {
+        let _ = self.cmd.send(EngineCmd::Stop);
+        self.join_inner()
+    }
+
+    pub fn join(mut self) -> Result<RunnerStats> {
+        self.join_inner()
+    }
+
+    fn join_inner(&mut self) -> Result<RunnerStats> {
+        match self.thread.take() {
+            Some(t) => t
+                .join()
+                .map_err(|_| anyhow::anyhow!("DSP thread panicked"))?,
+            None => bail!("already joined"),
+        }
+    }
+}
+
+impl Drop for DeviceHandle {
+    fn drop(&mut self) {
+        if self.thread.is_some() {
+            let _ = self.cmd.send(EngineCmd::Stop);
+            let _ = self.join_inner();
+        }
+    }
+}
+
+fn param_from_toml(v: &toml::Value) -> Option<ParamValue> {
+    Some(match v {
+        toml::Value::Boolean(b) => ParamValue::Bool(*b),
+        toml::Value::Integer(i) => ParamValue::Int(*i),
+        toml::Value::Float(f) => ParamValue::Float(*f),
+        toml::Value::String(s) => ParamValue::Text(s.clone()),
+        _ => return None,
+    })
+}
+
+fn param_to_toml(v: &ParamValue) -> toml::Value {
+    match v {
+        ParamValue::Bool(b) => toml::Value::Boolean(*b),
+        ParamValue::Int(i) => toml::Value::Integer(*i),
+        ParamValue::Float(f) => toml::Value::Float(*f),
+        ParamValue::Text(s) => toml::Value::String(s.clone()),
+    }
+}
+
+fn live_kind(k: DeviceKind) -> Option<&'static str> {
+    match k {
+        DeviceKind::Rtlsdr => Some("rtlsdr"),
+        DeviceKind::Airspy => Some("airspy"),
+        _ => None,
+    }
+}
+
+type Opened = (Box<dyn SampleSource>, Option<Arc<dyn DeviceControl>>);
+
+fn open_source(dev: &DeviceConfig) -> Result<Opened> {
+    match dev.kind {
+        DeviceKind::File => {
+            let input = dev
+                .input
+                .as_ref()
+                .context("file device needs an input path")?;
+            let opts = FileOptions {
+                format: dev.format.as_deref().map(str::parse).transpose()?,
+                sample_rate: dev.sample_rate,
+                center_freq: dev.center_freq,
+                channel: dev
+                    .audio_channel
+                    .as_deref()
+                    .map(str::parse)
+                    .transpose()?
+                    .unwrap_or_default(),
+            };
+            let src = FileSource::open(input, &opts)
+                .with_context(|| format!("opening {}", input.display()))?;
+            Ok((Box::new(src), None))
+        }
+        DeviceKind::Pluto => bail!("Pluto support arrives in phase P3"),
+        k => {
+            let kind = live_kind(k).unwrap();
+            let mut params = Vec::new();
+            for (k, v) in &dev.params {
+                let pv = param_from_toml(v)
+                    .with_context(|| format!("parameter '{k}' has an unsupported type"))?;
+                params.push((k.clone(), pv));
+            }
+            let opts = LiveOptions {
+                serial: dev.serial.clone(),
+                index: dev.index,
+                sample_rate: dev.sample_rate,
+                center_freq: dev.center_freq.context("live device needs center_freq")?,
+                params,
+            };
+            let opened = device::open_live(kind, &opts)?;
+            Ok((opened.source, Some(opened.control)))
+        }
+    }
+}
+
+impl DeviceRunner {
+    /// Open the source and bind all KISS ports (fails early on conflicts), without processing.
+    pub fn new(dev: &DeviceConfig) -> Result<Self> {
+        let name = dev.name.clone().unwrap_or_else(|| "dev".into());
+        let (source, control) = open_source(dev)?;
+        let info = source.info();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let mut r = Self {
+            name: name.clone(),
+            cfg: dev.clone(),
+            source,
+            control,
+            info,
+            channels: Vec::new(),
+            wait_for_client: false,
+            taps: Arc::new(DeviceTaps::default()),
+            spectrum: None,
+            spectrum_cfg: (2048, 25.0, 0.6),
+            cmd_tx,
+            cmd_rx,
+        };
+        let chans: Vec<ChannelConfig> =
+            dev.channels.iter().filter(|c| c.enabled).cloned().collect();
+        for c in chans {
+            r.add_channel(c)?;
+        }
+        if r.channels.is_empty() && dev.kind == DeviceKind::File {
+            bail!("device '{name}' has no enabled channels");
+        }
+        r.publish_status(0, None);
+        Ok(r)
+    }
+
+    fn center(&self) -> f64 {
+        self.info.center_freq.unwrap_or(0.0)
+    }
+
+    fn build_rx(&self, cfg: &ChannelConfig, freq: f64) -> ChannelRx {
+        match self.info.kind {
+            StreamKind::Audio => ChannelRx::for_audio(cfg.mode, self.info.sample_rate),
+            StreamKind::Iq => {
+                ChannelRx::for_iq(cfg.mode, self.info.sample_rate, freq - self.center())
+            }
+        }
+    }
+
+    fn in_band(&self, freq: f64) -> bool {
+        self.info.kind == StreamKind::Audio
+            || (freq - self.center()).abs() < self.info.sample_rate / 2.0
+    }
+
+    fn add_channel(&mut self, mut c: ChannelConfig) -> Result<()> {
+        let idx = self.channels.len();
+        if c.name.is_none() {
+            c.name = Some(format!("{}-ch{idx}", self.name));
+        }
+        let cname = c.name.clone().unwrap();
+        let center = self.center();
+        let freq = match (c.freq, c.offset) {
+            (Some(f), _) => {
+                if self.info.kind == StreamKind::Iq && self.info.center_freq.is_none() {
+                    bail!("channel '{cname}': 'freq' needs the device center_freq; use 'offset'");
+                }
+                f
+            }
+            (None, Some(o)) => center + o,
+            (None, None) => center,
+        };
+        if self.info.kind == StreamKind::Audio && (c.freq.is_some() || c.offset.is_some()) {
+            tracing::warn!(channel = %cname, "freq/offset ignored for audio input");
+        }
+        if !self.in_band(freq) {
+            tracing::warn!(channel = %cname, freq, "channel is outside the device bandwidth; muted until retuned");
+        }
+        let rx = self.build_rx(&c, freq);
+        let bind = c.kiss_bind.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let kiss = match c.kiss_port {
+            Some(port) => {
+                let addr = SocketAddr::new(bind, port);
+                KissServer::bind(addr, &cname)
+                    .with_context(|| format!("binding KISS port {addr} for '{cname}'"))?
+                    .0
+            }
+            None => {
+                // First free port from 8001.
+                let mut found = None;
+                for port in config::DEFAULT_KISS_PORT..config::DEFAULT_KISS_PORT + 200 {
+                    if let Ok((k, _)) = KissServer::bind(SocketAddr::new(bind, port), &cname) {
+                        found = Some(k);
+                        break;
+                    }
+                }
+                let k = found.context("no free KISS port found")?;
+                c.kiss_port = Some(k.local_addr().port());
+                k
+            }
+        };
+        // TX arrives in P3; frames sent by clients are discarded until then.
+        tracing::info!(device = %self.name, channel = %cname, mode = ?c.mode, kiss = %kiss.local_addr(),
+            audio_rate = rx.audio_rate(), "channel ready");
+        let in_band = self.in_band(freq);
+        self.channels.push(ChannelSlot {
+            cfg: c,
+            freq,
+            rx,
+            kiss,
+            frames: 0,
+            in_band,
+        });
+        Ok(())
+    }
+
+    /// Hold processing until at least one KISS client is connected (useful for file input).
+    pub fn set_wait_for_client(&mut self, on: bool) {
+        self.wait_for_client = on;
+    }
+
+    pub fn kiss_addrs(&self) -> Vec<(String, SocketAddr)> {
+        self.channels
+            .iter()
+            .map(|c| (c.cfg.name.clone().unwrap_or_default(), c.kiss.local_addr()))
+            .collect()
+    }
+
+    /// Command sender, usable before `spawn` (commands queue until the thread starts).
+    pub fn sender(&self) -> Sender<EngineCmd> {
+        self.cmd_tx.clone()
+    }
+
+    pub fn taps(&self) -> Arc<DeviceTaps> {
+        self.taps.clone()
+    }
+
+    /// Start the DSP thread.
+    pub fn spawn(
+        self,
+        shutdown: Arc<AtomicBool>,
+        events: Option<Sender<EngineEvent>>,
+    ) -> Result<DeviceHandle> {
+        let name = self.name.clone();
+        let cmd = self.cmd_tx.clone();
+        let taps = self.taps.clone();
+        let thread = std::thread::Builder::new()
+            .name(format!("dsp-{name}"))
+            .spawn(move || self.run(&shutdown, events))
+            .context("spawning DSP thread")?;
+        Ok(DeviceHandle {
+            name,
+            cmd,
+            taps,
+            thread: Some(thread),
+        })
+    }
+
+    fn current_config(&self) -> DeviceConfig {
+        let mut d = self.cfg.clone();
+        d.center_freq = self.info.center_freq.or(d.center_freq);
+        if self.control.is_some() {
+            d.sample_rate = Some(self.info.sample_rate);
+        }
+        if let Some(ctl) = &self.control {
+            d.params.clear();
+            for p in ctl.params() {
+                if let Some(v) = ctl.get_param(p.id) {
+                    if v != p.default {
+                        d.params.insert(p.id.to_string(), param_to_toml(&v));
+                    }
+                }
+            }
+        }
+        d.channels = self
+            .channels
+            .iter()
+            .map(|c| {
+                let mut cc = c.cfg.clone();
+                if self.info.kind == StreamKind::Iq {
+                    if self.info.center_freq.is_some() {
+                        cc.freq = Some(c.freq);
+                        cc.offset = None;
+                    } else {
+                        cc.offset = Some(c.freq - self.center());
+                        cc.freq = None;
+                    }
+                }
+                cc
+            })
+            .collect();
+        d
+    }
+
+    fn publish_status(&self, consumed: u64, error: Option<String>) {
+        let st = DeviceStatus {
+            name: self.name.clone(),
+            kind: self.cfg.kind,
+            running: true,
+            finished: false,
+            error,
+            center: self.center(),
+            sample_rate: self.info.sample_rate,
+            iq: self.info.kind == StreamKind::Iq,
+            dropped: self
+                .control
+                .as_ref()
+                .map(|c| c.dropped_samples())
+                .unwrap_or(0),
+            progress: self.info.len.map(|len| consumed as f32 / len.max(1) as f32),
+            seconds: consumed as f64 / self.info.sample_rate,
+            params: self
+                .control
+                .as_ref()
+                .map(|c| {
+                    c.params()
+                        .into_iter()
+                        .map(|p| {
+                            let v = c.get_param(p.id).unwrap_or_else(|| p.default.clone());
+                            (p, v)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            sample_rates: self
+                .control
+                .as_ref()
+                .map(|c| c.sample_rates())
+                .unwrap_or_default(),
+            channels: self
+                .channels
+                .iter()
+                .map(|c| ChannelStatus {
+                    name: c.cfg.name.clone().unwrap_or_default(),
+                    mode: c.cfg.mode,
+                    freq: c.freq,
+                    offset: c.freq - self.center(),
+                    halfwidth: channel_halfwidth(c.cfg.mode),
+                    kiss: c.kiss.local_addr(),
+                    clients: c.kiss.client_count(),
+                    frames: c.frames,
+                    bad_fcs: c.rx.bad_fcs(),
+                    level_db: c.rx.level_db(),
+                    dcd: c.rx.dcd(),
+                    in_band: c.in_band,
+                })
+                .collect(),
+        };
+        *self.taps.status.lock().unwrap() = st;
+    }
+
+    fn retune_channels(&mut self) {
+        let center = self.center();
+        let rate = self.info.sample_rate;
+        let iq = self.info.kind == StreamKind::Iq;
+        for c in &mut self.channels {
+            c.rx.set_offset(c.freq - center);
+            c.in_band = !iq || (c.freq - center).abs() < rate / 2.0;
+        }
+    }
+
+    /// Apply a command. Returns false when the runner should stop.
+    fn handle(&mut self, cmd: EngineCmd, events: &Option<Sender<EngineEvent>>) -> bool {
+        let name = self.name.clone();
+        let err = |e: String| {
+            tracing::warn!("{e}");
+            if let Some(ev) = events {
+                let _ = ev.send(EngineEvent::Error {
+                    device: name.clone(),
+                    message: e,
+                });
+            }
+        };
+        match cmd {
+            EngineCmd::Stop => return false,
+            EngineCmd::SetCenterFreq(f) => {
+                let result = match &self.control {
+                    Some(ctl) => ctl.set_center_freq(f).map_err(|e| e.to_string()),
+                    None if self.info.kind == StreamKind::Iq => Ok(f), // relabel a recording
+                    None => Err("audio input has no centre frequency".into()),
+                };
+                match result {
+                    Ok(actual) => {
+                        self.info.center_freq = Some(actual);
+                        self.retune_channels();
+                    }
+                    Err(e) => err(format!("retune failed: {e}")),
+                }
+            }
+            EngineCmd::SetParam(id, v) => match &self.control {
+                Some(ctl) => {
+                    if let Err(e) = ctl.set_param(&id, &v) {
+                        err(format!("{id}: {e}"));
+                    }
+                }
+                None => err("this source has no adjustable parameters".into()),
+            },
+            EngineCmd::SetSampleRate(rate) => {
+                if self.control.is_none() {
+                    err("sample rate can only be changed on live devices".into());
+                } else if let Err(e) = self.reopen_with_rate(rate) {
+                    err(format!("sample rate change failed: {e:#}"));
+                }
+            }
+            EngineCmd::SetChannelFreq { channel, freq } => {
+                let center = self.center();
+                let rate = self.info.sample_rate;
+                if let Some(c) = self.channels.get_mut(channel) {
+                    c.freq = freq;
+                    c.rx.set_offset(freq - center);
+                    c.in_band = (freq - center).abs() < rate / 2.0;
+                }
+            }
+            EngineCmd::AddChannel(c) => {
+                if let Err(e) = self.add_channel(c) {
+                    err(format!("add channel: {e:#}"));
+                }
+            }
+            EngineCmd::RemoveChannel(i) => {
+                if i < self.channels.len() {
+                    let c = self.channels.remove(i);
+                    c.kiss.shutdown();
+                }
+            }
+            EngineCmd::SetAudioTap(tap) => {
+                for c in &mut self.channels {
+                    c.rx.set_audio_tap(None);
+                }
+                if let Some((i, prod)) = tap {
+                    if let Some(c) = self.channels.get_mut(i) {
+                        c.rx.set_audio_tap(Some(prod));
+                    }
+                }
+            }
+            EngineCmd::SetSpectrum {
+                fft_size,
+                fps,
+                averaging,
+            } => {
+                self.spectrum_cfg = (fft_size, fps, averaging);
+                self.spectrum = None; // rebuilt lazily
+            }
+            EngineCmd::GetConfig(reply) => {
+                let _ = reply.send(self.current_config());
+            }
+        }
+        true
+    }
+
+    fn reopen_with_rate(&mut self, rate: f64) -> Result<()> {
+        let mut cfg = self.current_config();
+        cfg.sample_rate = Some(rate);
+        // Close the old device first: the USB device can only be opened once.
+        let placeholder: Box<dyn SampleSource> = Box::new(NullSource(self.info.clone()));
+        drop(std::mem::replace(&mut self.source, placeholder));
+        self.control = None;
+        let (source, control) = match open_source(&cfg) {
+            Ok(x) => x,
+            Err(e) => {
+                // Try to get back to the previous rate.
+                let mut old = cfg.clone();
+                old.sample_rate = Some(self.info.sample_rate);
+                let (s, c) = open_source(&old)
+                    .context("could not reopen the device at the previous rate")?;
+                self.source = s;
+                self.control = c;
+                return Err(e);
+            }
+        };
+        self.source = source;
+        self.control = control;
+        self.info = self.source.info();
+        self.cfg.sample_rate = Some(self.info.sample_rate);
+        let rebuilt: Vec<ChannelRx> = self
+            .channels
+            .iter()
+            .map(|c| self.build_rx(&c.cfg, c.freq))
+            .collect();
+        for (c, rx) in self.channels.iter_mut().zip(rebuilt) {
+            c.rx = rx;
+        }
+        self.retune_channels();
+        self.spectrum = None;
+        Ok(())
+    }
+
+    /// Process until the source ends, `shutdown` is set, or a Stop command arrives.
+    pub fn run(
+        mut self,
+        shutdown: &AtomicBool,
+        events: Option<Sender<EngineEvent>>,
+    ) -> Result<RunnerStats> {
+        if self.wait_for_client {
+            tracing::info!(device = %self.name, "waiting for a KISS client before starting");
+            while !shutdown.load(Ordering::Relaxed)
+                && self.channels.iter().all(|c| c.kiss.client_count() == 0)
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let mut buf = SampleBuf::for_kind(self.info.kind);
+        let mut frames: Vec<Frame> = Vec::new();
+        let mut start = Instant::now();
+        let mut paced: u64 = 0;
+        let mut consumed: u64 = 0;
+        let mut last_status = Instant::now();
+        let mut last_sample = Instant::now();
+        let mut error: Option<String> = None;
+        let block = if self.control.is_some() {
+            1 << 18
+        } else {
+            FILE_BLOCK
+        };
+        'outer: while !shutdown.load(Ordering::Relaxed) {
+            while let Ok(cmd) = self.cmd_rx.try_recv() {
+                let rate_before = self.info.sample_rate;
+                if !self.handle(cmd, &events) {
+                    break 'outer;
+                }
+                if self.info.sample_rate != rate_before {
+                    buf = SampleBuf::for_kind(self.info.kind);
+                    start = Instant::now();
+                    paced = 0;
+                }
+            }
+            let n = match self.source.read(block, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    last_sample = Instant::now();
+                    if error.take().is_some() {
+                        tracing::info!(device = %self.name, "samples flowing again");
+                    }
+                    n
+                }
+                Err(DeviceError::Timeout) => {
+                    if last_sample.elapsed() > Duration::from_secs(3) && error.is_none() {
+                        let msg = "no samples from the device for 3 s".to_string();
+                        tracing::warn!(device = %self.name, "{msg}");
+                        error = Some(msg);
+                    }
+                    0
+                }
+                Err(e) => return Err(e.into()),
+            };
+            consumed += n as u64;
+            paced += n as u64;
+
+            if n > 0 {
+                self.process_block(&buf, &mut frames, &events);
+            }
+
+            if self.taps.spectrum_enabled.load(Ordering::Relaxed) && n > 0 {
+                let (size, fps, avg) = self.spectrum_cfg;
+                let rate = self.info.sample_rate;
+                let center = self.center();
+                let sa = self
+                    .spectrum
+                    .get_or_insert_with(|| SpectrumAnalyzer::new(size, rate, fps));
+                sa.averaging = avg;
+                let frame = match &buf {
+                    SampleBuf::Complex(iq) => sa.push(iq),
+                    SampleBuf::Real(a) => sa.push_real(a),
+                };
+                if let Some(db) = frame {
+                    let mut sp = self.taps.spectrum.lock().unwrap();
+                    sp.seq += 1;
+                    sp.center = center;
+                    sp.rate = rate;
+                    sp.db.clear();
+                    sp.db.extend_from_slice(db);
+                }
+            }
+
+            if last_status.elapsed() > Duration::from_millis(100) {
+                last_status = Instant::now();
+                self.publish_status(consumed, error.clone());
+            }
+
+            if self.cfg.realtime && self.control.is_none() {
+                let due = Duration::from_secs_f64(paced as f64 / self.info.sample_rate);
+                if let Some(wait) = due.checked_sub(start.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+            }
+        }
+
+        if let Some(ev) = &events {
+            let _ = ev.send(EngineEvent::SourceFinished {
+                device: self.name.clone(),
+            });
+        }
+        self.publish_status(consumed, error);
+        {
+            let mut st = self.taps.status.lock().unwrap();
+            st.running = false;
+            st.finished = true;
+        }
+        let secs = consumed as f64 / self.info.sample_rate;
+        let stats = RunnerStats {
+            device: self.name.clone(),
+            channels: self
+                .channels
+                .iter()
+                .map(|c| {
+                    (
+                        c.cfg.name.clone().unwrap_or_default(),
+                        c.frames,
+                        c.rx.bad_fcs(),
+                    )
+                })
+                .collect(),
+        };
+        for (name, good, bad) in &stats.channels {
+            tracing::info!(device = %self.name, channel = %name, frames = good, bad_fcs = bad,
+                seconds = format!("{secs:.1}"), "channel finished");
+        }
+        Ok(stats)
+    }
+
+    fn process_block(
+        &mut self,
+        buf: &SampleBuf,
+        frames: &mut Vec<Frame>,
+        events: &Option<Sender<EngineEvent>>,
+    ) {
+        for ch in &mut self.channels {
+            if !ch.in_band {
+                continue;
+            }
+            frames.clear();
+            match buf {
+                SampleBuf::Real(a) => ch.rx.process_audio(a, frames),
+                SampleBuf::Complex(iq) => ch.rx.process_iq(iq, frames),
+            }
+            let cname = ch.cfg.name.as_deref().unwrap_or("");
+            for f in frames.drain(..) {
+                ch.frames += 1;
+                ch.kiss.broadcast(&f.data);
+                let tnc2 = Ax25Frame::parse(&f.data).ok().map(|a| a.to_tnc2());
+                match &tnc2 {
+                    Some(t) => tracing::info!(target: "frames", "[{cname}] {t}"),
+                    None => {
+                        tracing::info!(target: "frames", "[{cname}] <{} bytes, not AX.25>", f.data.len())
+                    }
+                }
+                if let Some(ev) = events {
+                    let _ = ev.send(EngineEvent::Frame {
+                        device: self.name.clone(),
+                        channel: cname.to_string(),
+                        freq: ch.freq,
+                        time: std::time::SystemTime::now(),
+                        data: f.data,
+                        tnc2,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Stand-in while a device is being reopened.
+struct NullSource(StreamInfo);
+
+impl SampleSource for NullSource {
+    fn info(&self) -> StreamInfo {
+        self.0.clone()
+    }
+    fn read(&mut self, _max: usize, _buf: &mut SampleBuf) -> device::Result<usize> {
+        Err(DeviceError::Timeout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channel::tests::fm_afsk_iq;
+    use config::Mode;
+
+    fn write_cf32(path: &std::path::Path, iq: &[dsp::C32]) {
+        let mut b = Vec::with_capacity(iq.len() * 8);
+        for x in iq {
+            b.extend(x.re.to_le_bytes());
+            b.extend(x.im.to_le_bytes());
+        }
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn commands_retune_and_report_config() {
+        let path =
+            std::env::temp_dir().join(format!("sdrmodem-runner-{}.cf32", std::process::id()));
+        write_cf32(&path, &fm_afsk_iq(30_000.0, 4));
+        let mut dev = DeviceConfig::new(DeviceKind::File);
+        dev.name = Some("t".into());
+        dev.input = Some(path.clone());
+        dev.sample_rate = Some(240_000.0);
+        dev.center_freq = Some(144_000_000.0);
+        let mut ch = ChannelConfig::new(Mode::Afsk1200);
+        ch.freq = Some(144_000_000.0); // wrong on purpose
+        ch.kiss_port = None; // auto-assign
+        dev.channels.push(ch);
+
+        let runner = DeviceRunner::new(&dev).unwrap();
+        let cmd = runner.sender();
+        cmd.send(EngineCmd::SetChannelFreq {
+            channel: 0,
+            freq: 144_030_000.0,
+        })
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        cmd.send(EngineCmd::GetConfig(tx)).unwrap();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let h = runner
+            .spawn(Arc::new(AtomicBool::new(false)), Some(ev_tx))
+            .unwrap();
+        let cfg = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(cfg.channels[0].freq, Some(144_030_000.0));
+        assert!(cfg.channels[0].kiss_port.is_some());
+        let stats = h.join().unwrap();
+        assert_eq!(stats.channels[0].1, 4);
+        let frames = ev_rx
+            .try_iter()
+            .filter(|e| matches!(e, EngineEvent::Frame { .. }))
+            .count();
+        assert_eq!(frames, 4);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn spectrum_tap_fills_when_enabled() {
+        let path = std::env::temp_dir().join(format!("sdrmodem-spec-{}.cf32", std::process::id()));
+        write_cf32(&path, &fm_afsk_iq(-50_000.0, 2));
+        let mut dev = DeviceConfig::new(DeviceKind::File);
+        dev.input = Some(path.clone());
+        dev.sample_rate = Some(240_000.0);
+        dev.channels.push(ChannelConfig::new(Mode::Afsk1200));
+        let runner = DeviceRunner::new(&dev).unwrap();
+        let taps = runner.taps();
+        taps.spectrum_enabled.store(true, Ordering::Relaxed);
+        runner
+            .sender()
+            .send(EngineCmd::SetSpectrum {
+                fft_size: 1024,
+                fps: 1000.0,
+                averaging: 0.0,
+            })
+            .unwrap();
+        runner
+            .spawn(Arc::new(AtomicBool::new(false)), None)
+            .unwrap()
+            .join()
+            .unwrap();
+        let sp = taps.spectrum.lock().unwrap().clone();
+        assert!(sp.seq > 0);
+        assert_eq!(sp.db.len(), 1024);
+        assert_eq!(sp.rate, 240_000.0);
+        // Carrier energy sits around -50 kHz → bin 512 - 50/240*1024 ≈ 299.
+        let peak = sp
+            .db
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap()
+            .0;
+        assert!((peak as i32 - 299).abs() < 25, "peak bin {peak}");
+        let st = taps.status.lock().unwrap();
+        assert!(st.finished);
+        std::fs::remove_file(path).ok();
+    }
+}

@@ -1,0 +1,37 @@
+# sdrmodem as a systemd service, one instance per profile:
+#   sudo cp sdrmodem@.service /etc/systemd/system/
+#   sudo systemctl enable --now sdrmodem@aprs     # runs profile "aprs"
+#   sudo systemctl reload sdrmodem@aprs           # re-reads the profile (SIGHUP)
+#   journalctl -u sdrmodem@aprs -f
+#
+# Profiles are looked up in the service user's config dir:
+#   ~sdrmodem/.config/sdrmodem/profiles/<name>.toml
+# The user needs USB access to the SDR (e.g. member of "plugdev" with the rtl-sdr/airspy
+# udev rules installed).
+
+[Unit]
+Description=sdrmodem packet modem (%i)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=sdrmodem
+Group=plugdev
+ExecStart=/usr/local/bin/sdrmodem --headless -c %i --log "info"
+ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGTERM
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=5
+
+# Hardening (USB devices need /dev/bus/usb).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+DeviceAllow=char-usb_device rw
+ReadWritePaths=-/var/log/sdrmodem
+
+[Install]
+WantedBy=multi-user.target

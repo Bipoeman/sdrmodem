@@ -1,7 +1,15 @@
-//! Sample sources for sdrmodem. P0: files (WAV/FLAC audio, raw IQ, SigMF).
-//! SDR hardware backends (Airspy, RTL-SDR, Pluto) arrive in P1/P3 behind the same trait.
+//! Sample sources for sdrmodem: files (WAV/FLAC audio, raw IQ, SigMF) and live SDRs
+//! (RTL-SDR, Airspy; Pluto in P3). Native SDR libraries are loaded at runtime.
 
+pub mod airspy;
+mod dynlib;
 pub mod file;
+pub mod live;
+pub mod params;
+pub mod rtlsdr;
+
+pub use live::{DeviceControl, DeviceListing, LiveOptions, OpenedDevice};
+pub use params::{ParamDesc, ParamKind, ParamValue};
 
 pub use num_complex::Complex32 as C32;
 
@@ -16,6 +24,15 @@ pub enum DeviceError {
     Format(String),
     #[error("{0}")]
     Config(String),
+    #[error("{0}")]
+    Library(String),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Driver(String),
+    /// No samples arrived within the read timeout (live sources); not fatal.
+    #[error("no samples from device (timeout)")]
+    Timeout,
 }
 
 pub type Result<T> = std::result::Result<T, DeviceError>;
@@ -71,4 +88,32 @@ pub trait SampleSource: Send {
     /// Replace `buf`'s contents with up to `max` samples. Returns the count; 0 means end of
     /// stream.
     fn read(&mut self, max: usize, buf: &mut SampleBuf) -> Result<usize>;
+}
+
+/// Live device backends known to this build.
+pub const LIVE_KINDS: &[&str] = &["rtlsdr", "airspy"];
+
+/// Enumerate attached devices of every backend. Backends whose library is missing are
+/// reported in the second list instead of failing the whole call.
+pub fn list_devices() -> (Vec<DeviceListing>, Vec<String>) {
+    let mut found = Vec::new();
+    let mut problems = Vec::new();
+    for (kind, r) in [("rtlsdr", rtlsdr::list()), ("airspy", airspy::list())] {
+        match r {
+            Ok(v) => found.extend(v),
+            Err(e) => problems.push(format!("{kind}: {e}")),
+        }
+    }
+    (found, problems)
+}
+
+/// Open a live device by backend kind.
+pub fn open_live(kind: &str, opts: &LiveOptions) -> Result<OpenedDevice> {
+    match kind {
+        "rtlsdr" => rtlsdr::open(opts),
+        "airspy" => airspy::open(opts),
+        other => Err(DeviceError::Config(format!(
+            "unknown live device kind '{other}'"
+        ))),
+    }
 }

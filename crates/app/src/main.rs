@@ -1,12 +1,13 @@
 //! sdrmodem — SDR packet modem / TNC.
 //!
-//! `sdrmodem` starts the GUI (P1); `sdrmodem --headless -c <profile>` runs without one.
-//! Decoded frames go out over KISS TCP (one port per channel); logs go to stderr.
+//! `sdrmodem` starts the GUI; `sdrmodem --headless -c <profile>` runs without one.
+//! Decoded frames go out over KISS TCP (one port per channel); logs go to stderr (or a file).
 
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
@@ -27,9 +28,25 @@ struct Cli {
     #[arg(short = 'c', long = "config", value_name = "PROFILE")]
     config: Option<String>,
 
-    /// Device kind: file (P0); airspy, rtlsdr (P1); pluto (P3).
+    /// List attached SDRs and their parameters, then exit.
+    #[arg(long)]
+    list_devices: bool,
+
+    /// Device kind: file, rtlsdr, airspy (pluto in P3).
     #[arg(long, value_name = "KIND")]
     device: Option<DeviceKind>,
+
+    /// Select a live device by serial number (suffix match is enough).
+    #[arg(long, value_name = "SERIAL")]
+    serial: Option<String>,
+
+    /// Select a live device by index (see --list-devices).
+    #[arg(long, value_name = "N")]
+    index: Option<u32>,
+
+    /// Device parameter, repeatable: --set gain_mode=manual --set tuner_gain=33.8
+    #[arg(long = "set", value_name = "KEY=VALUE")]
+    set: Vec<String>,
 
     /// Input file for the file device (WAV, FLAC, cu8, cs8, cs16, cf32, SigMF).
     #[arg(long, value_name = "PATH")]
@@ -43,11 +60,11 @@ struct Cli {
     #[arg(long, value_name = "CH")]
     audio_channel: Option<String>,
 
-    /// Sample rate (needed for raw IQ files). Accepts suffixes: 2.4M, 48k.
+    /// Sample rate (raw IQ files, live devices). Accepts suffixes: 2.4M, 48k.
     #[arg(long, value_name = "RATE", value_parser = parse_freq_arg)]
     sample_rate: Option<f64>,
 
-    /// Device centre frequency, e.g. 144.8M.
+    /// Device centre frequency, e.g. 144.8M. Defaults to the first channel frequency.
     #[arg(long, value_name = "HZ", value_parser = parse_freq_arg)]
     center_freq: Option<f64>,
 
@@ -86,11 +103,32 @@ struct Cli {
     /// Log filter, e.g. info, debug, "info,frames=off".
     #[arg(long, value_name = "FILTER", default_value = "info")]
     log: String,
+
+    /// Append logs to this file instead of stderr.
+    #[arg(long, value_name = "PATH")]
+    log_file: Option<PathBuf>,
 }
 
 fn parse_freq_arg(s: &str) -> std::result::Result<f64, String> {
     config::parse_freq(s)
         .ok_or_else(|| format!("invalid number '{s}' (examples: 144.39M, 2400k, 48000)"))
+}
+
+fn parse_set(s: &str) -> Result<(String, toml::Value)> {
+    let (k, v) = s
+        .split_once('=')
+        .with_context(|| format!("--set expects KEY=VALUE, got '{s}'"))?;
+    let v = v.trim();
+    let value = if let Ok(b) = v.parse::<bool>() {
+        toml::Value::Boolean(b)
+    } else if let Ok(i) = v.parse::<i64>() {
+        toml::Value::Integer(i)
+    } else if let Ok(f) = v.parse::<f64>() {
+        toml::Value::Float(f)
+    } else {
+        toml::Value::String(v.to_string())
+    };
+    Ok((k.trim().to_string(), value))
 }
 
 fn build_profile(cli: &Cli) -> Result<Profile> {
@@ -132,6 +170,16 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
     if let Some(f) = cli.center_freq {
         dev.center_freq = Some(f);
     }
+    if let Some(s) = &cli.serial {
+        dev.serial = Some(s.clone());
+    }
+    if let Some(i) = cli.index {
+        dev.index = Some(i);
+    }
+    for s in &cli.set {
+        let (k, v) = parse_set(s)?;
+        dev.params.insert(k, v);
+    }
     if cli.realtime {
         dev.realtime = true;
     }
@@ -141,6 +189,7 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
         }
         if let Some(f) = cli.freq {
             ch.freq = Some(f);
+            ch.offset = None;
         }
         if let Some(o) = cli.offset {
             ch.offset = Some(o);
@@ -157,64 +206,162 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
     Ok(profile)
 }
 
-fn install_signal_handlers(shutdown: &Arc<AtomicBool>) -> Result<()> {
+struct Signals {
+    shutdown: Arc<AtomicBool>,
+    reload: Arc<AtomicBool>,
+}
+
+fn install_signal_handlers() -> Result<Signals> {
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let reload = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     {
-        use signal_hook::consts::{SIGINT, SIGTERM};
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
         for sig in [SIGINT, SIGTERM] {
-            // Second signal while shutting down terminates immediately.
+            // A second signal while shutting down terminates immediately.
             signal_hook::flag::register_conditional_shutdown(sig, 1, shutdown.clone())?;
             signal_hook::flag::register(sig, shutdown.clone())?;
         }
+        signal_hook::flag::register(SIGHUP, reload.clone())?;
     }
     #[cfg(windows)]
     {
         let sd = shutdown.clone();
         ctrlc::set_handler(move || sd.store(true, Ordering::Relaxed))?;
     }
+    Ok(Signals { shutdown, reload })
+}
+
+fn init_logging(cli: &Cli) -> Result<()> {
+    let filter = tracing_subscriber::EnvFilter::try_new(&cli.log).unwrap_or_else(|_| "info".into());
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    match &cli.log_file {
+        Some(path) => {
+            let f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .with_context(|| format!("opening log file {}", path.display()))?;
+            builder
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(f))
+                .init();
+        }
+        None => {
+            // Under systemd, journald adds its own timestamps.
+            let journald = std::env::var_os("JOURNAL_STREAM").is_some();
+            let b = builder
+                .with_writer(std::io::stderr)
+                .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()));
+            if journald {
+                b.without_time().init();
+            } else {
+                b.init();
+            }
+        }
+    }
     Ok(())
 }
 
 fn main() {
     let cli = Cli::parse();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_new(&cli.log).unwrap_or_else(|_| "info".into()),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .init();
+    if let Err(e) = init_logging(&cli) {
+        eprintln!("sdrmodem: {e:#}");
+        std::process::exit(1);
+    }
     if let Err(e) = run(cli) {
         tracing::error!("{e:#}");
         std::process::exit(1);
     }
 }
 
+fn list_devices() {
+    let (found, problems) = device::list_devices();
+    // Listing is explicit user output, so it goes to stdout.
+    if found.is_empty() {
+        println!("No SDRs found.");
+    }
+    for d in &found {
+        println!(
+            "{:<7} index {}  serial {:<18} {}",
+            d.kind, d.index, d.serial, d.description
+        );
+    }
+    for p in problems {
+        println!("note: {p}");
+    }
+    if !found.is_empty() {
+        println!("\nUse in a profile:  kind = \"<kind>\"  serial = \"<serial>\"   (or --device/--serial)");
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
+    if cli.list_devices {
+        list_devices();
+        return Ok(());
+    }
     let profile = build_profile(&cli)?;
     if cli.print_profile {
         print!("{}", profile.to_toml());
         return Ok(());
     }
     if !cli.headless {
-        bail!("the GUI is not implemented yet (phase P1); run with --headless");
+        bail!("the GUI is not available in this build yet; run with --headless");
     }
+    run_headless(&cli, profile)
+}
 
-    let shutdown = Arc::new(AtomicBool::new(false));
-    install_signal_handlers(&shutdown)?;
+fn run_headless(cli: &Cli, mut profile: Profile) -> Result<()> {
+    let signals = install_signal_handlers()?;
+    loop {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut engine = engine::Engine::new(&profile)?;
+        engine.set_wait_for_client(cli.wait_client);
+        let running = engine.start(stop.clone(), None)?;
 
-    let mut engine = engine::Engine::new(&profile)?;
-    engine.set_wait_for_client(cli.wait_client);
-    let running = engine.start(shutdown.clone(), None)?;
-    let stats = running.join()?;
-    let total: u64 = stats
-        .iter()
-        .flat_map(|s| s.channels.iter().map(|c| c.1))
-        .sum();
-    if shutdown.load(Ordering::Relaxed) {
-        tracing::info!(frames = total, "stopped by signal");
-    } else {
-        tracing::info!(frames = total, "all sources finished");
+        // Supervise: shutdown, reload, or all sources finished.
+        let mut reload = false;
+        while !running.all_finished() {
+            if signals.shutdown.load(Ordering::Relaxed) {
+                break;
+            }
+            if signals.reload.swap(false, Ordering::Relaxed) {
+                if cli.config.is_none() {
+                    tracing::warn!("SIGHUP ignored: no profile to reload (started without -c)");
+                    continue;
+                }
+                match build_profile(cli) {
+                    Ok(p) => {
+                        tracing::info!("SIGHUP: reloading profile");
+                        profile = p;
+                        reload = true;
+                        break;
+                    }
+                    Err(e) => tracing::error!(
+                        "SIGHUP: profile has errors, keeping the running one: {e:#}"
+                    ),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // TX (P3) must be stopped before anything else; the runners do that on stop.
+        running.stop();
+        let stats = running.join()?;
+        let total: u64 = stats
+            .iter()
+            .flat_map(|s| s.channels.iter().map(|c| c.1))
+            .sum();
+        if reload {
+            tracing::info!(frames = total, "restarting with the reloaded profile");
+            // Give the OS a moment to release the USB device and TCP ports.
+            std::thread::sleep(Duration::from_millis(300));
+            continue;
+        }
+        if signals.shutdown.load(Ordering::Relaxed) {
+            tracing::info!(frames = total, "stopped by signal");
+        } else {
+            tracing::info!(frames = total, "all sources finished");
+        }
+        return Ok(());
     }
-    Ok(())
 }
