@@ -1,0 +1,25 @@
+[package]
+name = "sdrmodem-engine"
+description = "Channel pipeline and runtime for sdrmodem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "engine"
+
+[dependencies]
+dsp.workspace = true
+modem.workspace = true
+framing.workspace = true
+device.workspace = true
+kiss.workspace = true
+config.workspace = true
+num-complex.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hound.workspace = true

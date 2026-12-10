@@ -1,0 +1,19 @@
+[package]
+name = "sdrmodem-device"
+description = "Sample sources (files, SDR hardware) for sdrmodem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "device"
+
+[dependencies]
+num-complex.workspace = true
+thiserror.workspace = true
+hound.workspace = true
+claxon.workspace = true
+serde.workspace = true
+serde_json.workspace = true

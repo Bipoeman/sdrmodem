@@ -1,0 +1,33 @@
+[package]
+name = "sdrmodem"
+description = "SDR packet modem / TNC: AFSK, G3RUH, GMSK, PSK with KISS TCP output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "sdrmodem"
+path = "src/main.rs"
+
+[dependencies]
+engine.workspace = true
+config.workspace = true
+device.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+signal-hook.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ctrlc.workspace = true
+
+[dev-dependencies]
+kiss.workspace = true
+framing.workspace = true
+modem.workspace = true
+hound.workspace = true

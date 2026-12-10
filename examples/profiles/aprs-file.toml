@@ -1,0 +1,30 @@
+# Example sdrmodem profile. Copy to ~/.config/sdrmodem/profiles/aprs.toml and run:
+#   sdrmodem --headless -c aprs
+# Relative `input` paths are resolved against this file's directory.
+
+[[device]]
+name = "recording"
+kind = "file"                 # file now; airspy / rtlsdr in P1, pluto in P3
+input = "../../testdata/wa8lmf/track01.flac"
+audio_channel = "left"        # left | right | mix | iq (stereo file = I/Q)
+realtime = false              # true = play at real speed
+
+[[device.channel]]
+name = "aprs"
+mode = "afsk1200"
+kiss_port = 8001              # omit to auto-assign from 8001
+# kiss_bind = "0.0.0.0"       # default 127.0.0.1 (KISS has no authentication)
+
+# Raw IQ recording example:
+#
+# [[device]]
+# name = "2m-iq"
+# kind = "file"
+# input = "capture.cu8"       # cu8 | cs8 | cs16 | cf32 | .sigmf-meta
+# sample_rate = 2400000
+# center_freq = 144800000
+#
+# [[device.channel]]
+# name = "aprs"
+# mode = "afsk1200"
+# freq = 144390000            # or: offset = -410000

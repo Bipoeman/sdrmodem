@@ -1,0 +1,16 @@
+[package]
+name = "sdrmodem-kiss"
+description = "KISS protocol codec and TCP server for sdrmodem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "kiss"
+
+[dependencies]
+tracing.workspace = true
+
+[dev-dependencies]

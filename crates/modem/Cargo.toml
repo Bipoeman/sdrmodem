@@ -1,0 +1,19 @@
+[package]
+name = "sdrmodem-modem"
+description = "Demodulators and modulators for sdrmodem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "modem"
+
+[dependencies]
+dsp.workspace = true
+num-complex.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+framing.workspace = true

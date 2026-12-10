@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dsp",
+    "crates/modem",
+    "crates/framing",
+    "crates/device",
+    "crates/engine",
+    "crates/kiss",
+    "crates/rigctl",
+    "crates/config",
+    "crates/gui",
+    "crates/app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/example/sdrmodem"
+rust-version = "1.80"
+
+[workspace.dependencies]
+dsp = { path = "crates/dsp", package = "sdrmodem-dsp" }
+modem = { path = "crates/modem", package = "sdrmodem-modem" }
+framing = { path = "crates/framing", package = "sdrmodem-framing" }
+device = { path = "crates/device", package = "sdrmodem-device" }
+engine = { path = "crates/engine", package = "sdrmodem-engine" }
+kiss = { path = "crates/kiss", package = "sdrmodem-kiss" }
+rigctl = { path = "crates/rigctl", package = "sdrmodem-rigctl" }
+config = { path = "crates/config", package = "sdrmodem-config" }
+gui = { path = "crates/gui", package = "sdrmodem-gui" }
+
+num-complex = "0.4"
+thiserror = "2"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+directories = "6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+clap = { version = "4", features = ["derive"] }
+hound = "3.5"
+claxon = "0.4"
+ctrlc = "3"
+signal-hook = "0.3"
+rand = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

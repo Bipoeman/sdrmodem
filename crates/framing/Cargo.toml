@@ -1,0 +1,16 @@
+[package]
+name = "sdrmodem-framing"
+description = "HDLC, AX.25, CRC for sdrmodem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "framing"
+
+[dependencies]
+
+
+[dev-dependencies]
