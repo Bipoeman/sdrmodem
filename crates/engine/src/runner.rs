@@ -774,9 +774,10 @@ impl DeviceRunner {
             for f in frames.drain(..) {
                 ch.frames += 1;
                 ch.kiss.broadcast(&f.data);
-                let tnc2 = match ch.cfg.mode {
-                    config::Mode::Afsk1200 => Ax25Frame::parse(&f.data).ok().map(|a| a.to_tnc2()),
-                    _ => None,
+                let tnc2 = if ch.cfg.mode.is_ax25() {
+                    Ax25Frame::parse(&f.data).ok().map(|a| a.to_tnc2())
+                } else {
+                    None
                 };
                 match &tnc2 {
                     Some(t) => tracing::info!(target: "frames", "[{cname}] {t}"),

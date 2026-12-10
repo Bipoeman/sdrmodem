@@ -41,3 +41,30 @@ cargo test --release -p sdrmodem-engine --test wa8lmf -- --ignored --nocapture
 ```
 cargo test --release -p sdrmodem-engine --test genref -- --ignored --nocapture
 ```
+
+## Real satellite recordings
+
+`scripts/fetch-sat-recordings.sh` downloads short 48 kHz FM-discriminator recordings from
+<https://github.com/daniestevez/satellite-recordings> (the gr-satellites test set):
+
+| File | Satellite | Mode | Result |
+|---|---|---|---|
+| us01.wav | US01 (QBUS01) | 9600 FSK, AX.25 + G3RUH | decodes (g3ruh9600, gmsk) |
+| irazu.wav | IRAZU (TI0IRA) | 9600 FSK, AX.25 + G3RUH | decodes (g3ruh9600, gmsk) |
+
+```
+cargo test --release -p sdrmodem-engine --test combined -- --ignored --nocapture
+```
+also runs the P2 acceptance test: AFSK 1200 + G3RUH 9600 + IRAZU on three carriers in one IQ
+stream, decoded by one device with three channels.
+
+## Loopback PER (runs in CI)
+
+`cargo test --release -p sdrmodem-engine --test per -- --nocapture` (add `--ignored` for full curves).
+AWGN with a 1.2 kHz carrier offset and 50 ppm clock error; frames decoded out of 40:
+
+| Eb/N0 (dB) | 16 | 18 | 20 | 22 | 24 |
+|---|---|---|---|---|---|
+| afsk1200 (FM, ±3 kHz) | 0 | 4 | 36 | 40 | 40 |
+| g3ruh9600 | 30 | 39 | 39 | 39 | 39 |
+| gmsk 9600 | 0 | 12 | 33 | 38 | 40 |

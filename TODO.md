@@ -63,7 +63,7 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [ ] SX127x: Manchester encoding, preamble-polarity, CRC-off length-byte sanity checks
 - [ ] SX127x: TX (P3) — same framer is already there (`framing::sx127x::encode`)
 - [x] Multi-channel per device; channel decimator picks smooth factors (2.4 MSPS was ×109 prime → one 2171-tap stage; now 12×9, 3× faster) and FIR inner loop unrolled (AFSK demod 35× → 106× realtime)
-- [ ] Per-channel KISS TCP port configured per tab
+- [x] Per-channel KISS TCP port configured per tab
 - [x] Parallel decoders per channel (HDLC + FX.25 + IL2P) with de-duplication
 - [ ] Multiple slicers / demodulator variants per channel (Dire Wolf "+" style)
 - [x] Carrier-offset measurement per FM channel
@@ -72,7 +72,7 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [ ] AFSK 600 / 2400 (need a reference for the tone plan SoundModem uses)
 - [x] G3RUH/K9NG FSK 4800 / 9600 / 19200 (scrambler, clock recovery) — matches Dire Wolf on gen_packets references
 - [x] GFSK / GMSK RX (`mode = "gmsk"`, configurable baud/deviation/scrambler)
-- [ ] GMSK: validate on a real satellite recording (SatNOGS)
+- [x] Real satellite recordings (gr-satellites collection, `scripts/fetch-sat-recordings.sh`): US01 and IRAZU 9600 AX.25/G3RUH decode in g3ruh9600 and gmsk modes
 - [x] FX.25 RX (Reed-Solomon, correlation tags) — interoperates with Dire Wolf
 - [x] IL2P RX (both polarities, header types 0/1) — interoperates with Dire Wolf
 - [ ] Optional bit-error recovery (fix-bits / Chase), off by default
@@ -81,6 +81,7 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [ ] Sensitivity: limiter-discriminator GMSK/G3RUH need ~18–20 dB Eb/N0 for 50 % PER vs ~12–13 dB theoretical → coherent / matched-filter GMSK demodulator
 - [x] Reference recordings via `scripts/gen-reference.sh` (Dire Wolf gen_packets) + `atest` baselines; regression test `--test genref`
 - **Done when:** APRS 1200 + 9600 packet + a GMSK satellite recording decode simultaneously in one tab.
+  ✅ Done: `--test combined` FM-modulates the AFSK 1200 and G3RUH 9600 references and the real IRAZU recording onto three carriers in one IQ stream; one device with three channels decodes 12/12, 60/66 (noise-ramp reference), 1/1.
 
 ### P3 — Transmit + Gpredict control
 

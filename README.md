@@ -47,7 +47,23 @@ sdrmodem --headless --device rtlsdr --freq 433.92M --mode sx1278 \
          --sx bitrate=9600 --sx deviation=4800 --sx sync_word=2DD4 --sx whitening=true
 ```
 
-Not yet: G3RUH/GMSK/FX.25/IL2P (P2), transmit and Pluto (P3), PSK (P4).
+**P2 (more receive modes) is done.** The table compares decodes against Dire Wolf's own
+reference recordings, made with its `gen_packets` tool:
+
+| Mode | Notes | sdrmodem vs Dire Wolf |
+|---|---|---|
+| `afsk1200` | APRS / VHF packet | matches |
+| `afsk300` | HF packet, upper sideband | ahead (73 vs 70) |
+| `v23` | V.23 | ahead (79 vs 75) |
+| `g3ruh4800`, `g3ruh9600`, `g3ruh19200` | 9600-style packet | identical |
+| `gmsk` | satellites | decodes the real US01 and IRAZU recordings |
+| `sx127x` | SX127x / RFM9x radios | — |
+
+- Every AX.25-family mode also decodes FX.25 and IL2P, with error correction.
+- AFC is available per channel.
+- The GUI has an eye-diagram scope.
+
+Not yet: transmit and Pluto (P3), PSK (P4).
 
 ## Build
 
