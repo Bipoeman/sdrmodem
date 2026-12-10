@@ -19,3 +19,25 @@ Run the regression (release mode, ~1 min):
 ```
 cargo test --release -p sdrmodem-engine --test wa8lmf -- --ignored --nocapture
 ```
+
+## Dire Wolf gen_packets references (all modes)
+
+`scripts/gen-reference.sh` makes 100-frame recordings with increasing noise using Dire Wolf's
+`gen_packets`, and stores Dire Wolf's own `atest` decode counts in `testdata/gen/baseline.txt`.
+
+| File | Mode | sdrmodem | Dire Wolf |
+|---|---|---|---|
+| afsk1200 | afsk1200 | 70 | 72 |
+| afsk300 | afsk300 | 73 | 70 |
+| v23 | v23 | 79 | 75 |
+| g3ruh4800 | g3ruh4800 | 100 | 100 |
+| g3ruh9600 | g3ruh9600 | 66 | 66 |
+| g3ruh19200 | g3ruh19200 | 66 | 66 |
+| fx25_1200_16 / 32 / 64 | afsk1200 | 81 / 80 / 88 | 80 / 82 / 83 |
+| fx25_9600_16 | g3ruh9600 | 66 | 67 |
+| il2p_1200 | afsk1200 | 90 | 88 |
+| il2p_9600 | g3ruh9600 | 74 | 77 |
+
+```
+cargo test --release -p sdrmodem-engine --test genref -- --ignored --nocapture
+```

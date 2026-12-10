@@ -9,6 +9,8 @@ pub enum Window {
     Rectangular,
     Hamming,
     Blackman,
+    /// Half-cosine (sine) window.
+    Cosine,
     /// Kaiser with the given beta.
     Kaiser(f64),
 }
@@ -24,6 +26,7 @@ impl Window {
         match self {
             Window::Rectangular => 1.0,
             Window::Hamming => 0.54 - 0.46 * (2.0 * PI * x).cos(),
+            Window::Cosine => (PI * x).sin(),
             Window::Blackman => 0.42 - 0.5 * (2.0 * PI * x).cos() + 0.08 * (4.0 * PI * x).cos(),
             Window::Kaiser(beta) => {
                 let r = 2.0 * x - 1.0;

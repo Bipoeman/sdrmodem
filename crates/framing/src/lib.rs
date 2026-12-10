@@ -2,7 +2,11 @@
 
 pub mod ax25;
 pub mod crc;
+pub mod fx25;
 pub mod hdlc;
+pub mod il2p;
+pub mod rs;
+pub mod scrambler;
 pub mod sx127x;
 
 /// A decoded link-layer frame: payload without FCS, plus metadata.

@@ -1,12 +1,15 @@
-//! 2-FSK / GFSK demodulator working on FM-discriminator output (SX127x, RFM69, CC1101, …).
+//! 2-FSK / GFSK / G3RUH baseband demodulator working on FM-discriminator output.
 //!
-//! discriminator → low-pass (≈0.75 × bit rate) → carrier-offset removal (midpoint of a
-//! peak/valley envelope: fast attack, ~16-bit decay, so long runs of equal bits do not drag
-//! the threshold) → DPLL symbol timing → soft bits. Positive frequency deviation = 1 (SX127x
-//! convention); set `invert` for transmitters or front-ends with the opposite sense.
+//! discriminator → polyphase-interpolating low-pass (upsampled so the DPLL has ≥ 16 samples
+//! per bit) → carrier-offset / level normalisation (peak/valley AGC midpoint) → DPLL symbol
+//! timing → soft bits. Positive frequency deviation = 1; `invert` swaps the sense.
+//!
+//! [`FskTuning::g3ruh`] follows Dire Wolf's 9600-baud demodulator constants (WB2OSZ);
+//! [`FskTuning::burst`] tracks fast for bursty packet radios (SX127x) with noise in between.
 
 use dsp::design::{lowpass, Window};
 use dsp::fir::Fir;
+use dsp::resample::Interpolator;
 
 use crate::pll::SymbolPll;
 use crate::{AudioDemodulator, AudioModulator, SoftBit};
@@ -19,10 +22,53 @@ pub struct FskParams {
     pub invert: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FskTuning {
+    /// Low-pass cutoff × bit rate.
+    pub lpf_baud: f64,
+    /// Low-pass length in bits.
+    pub lpf_len_bits: f64,
+    pub window: Window,
+    /// AGC attack / decay per *bit* (converted to per-sample internally).
+    pub attack_per_bit: f64,
+    pub decay_per_bit: f64,
+    pub pll_locked_inertia: f32,
+    pub pll_searching_inertia: f32,
+}
+
+impl FskTuning {
+    /// Continuous-carrier / FM-radio packet (G3RUH 4800–19200, GMSK satellites).
+    pub fn g3ruh() -> Self {
+        // Dire Wolf: attack 0.080 and decay 0.00012 per sample at ~19 samples/bit.
+        Self {
+            lpf_baud: 1.0,
+            lpf_len_bits: 1.0,
+            window: Window::Cosine,
+            attack_per_bit: 0.080 * 19.0,
+            decay_per_bit: 0.00012 * 19.0,
+            pll_locked_inertia: 0.89,
+            pll_searching_inertia: 0.67,
+        }
+    }
+
+    /// Bursty transmitters with noise between packets (SX127x and similar).
+    pub fn burst() -> Self {
+        Self {
+            lpf_baud: 0.75,
+            lpf_len_bits: 2.0,
+            window: Window::Hamming,
+            attack_per_bit: 2.0,
+            decay_per_bit: 1.0 / 16.0,
+            pll_locked_inertia: 0.74,
+            pll_searching_inertia: 0.5,
+        }
+    }
+}
+
 pub struct FskDemod {
     fs: f64,
-    lpf: Fir<f32>,
-    /// Envelope trackers for the carrier-offset (threshold) estimate.
+    interp: Interpolator<f32>,
+    up_buf: Vec<f32>,
     peak: f32,
     valley: f32,
     attack: f32,
@@ -33,21 +79,32 @@ pub struct FskDemod {
 
 impl FskDemod {
     pub fn new(fs: f64, p: FskParams) -> Self {
+        Self::with_tuning(fs, p, FskTuning::burst())
+    }
+
+    pub fn with_tuning(fs: f64, p: FskParams, t: FskTuning) -> Self {
         let sps = fs / p.bitrate;
-        let len = ((2.0 * sps).round() as usize).max(3) | 1;
-        let lpf = Fir::new(&lowpass(
+        let up = ((16.0 / sps).ceil() as usize).clamp(1, 8);
+        let fs_up = fs * up as f64;
+        let sps_up = fs_up / p.bitrate;
+        let len = ((t.lpf_len_bits * sps_up).round() as usize).max(3) | 1;
+        let taps = lowpass(
             len,
-            (0.75 * p.bitrate / fs).min(0.45),
-            Window::Hamming,
-        ));
+            (t.lpf_baud * p.bitrate / fs_up).min(0.45 / up as f64),
+            t.window,
+        );
+        let per_sample = |per_bit: f64| (per_bit / sps_up).min(1.0) as f32;
+        let mut pll = SymbolPll::new(fs_up, p.bitrate);
+        pll.set_inertia(t.pll_locked_inertia, t.pll_searching_inertia);
         Self {
             fs,
-            lpf,
+            interp: Interpolator::new(&taps, up),
+            up_buf: Vec::new(),
             peak: 0.0,
             valley: 0.0,
-            attack: (2.0 / sps).min(1.0) as f32,
-            decay: (1.0 / (16.0 * sps)) as f32,
-            pll: SymbolPll::new(fs, p.bitrate),
+            attack: per_sample(t.attack_per_bit),
+            decay: per_sample(t.decay_per_bit),
+            pll,
             sign: if p.invert { -1.0 } else { 1.0 },
         }
     }
@@ -63,8 +120,10 @@ impl AudioDemodulator for FskDemod {
     }
 
     fn process(&mut self, input: &[f32], out: &mut Vec<SoftBit>) {
-        for &x in input {
-            let y = self.lpf.filter(x);
+        let mut up = std::mem::take(&mut self.up_buf);
+        up.clear();
+        self.interp.process(input, &mut up);
+        for &y in &up {
             let a = if y > self.peak {
                 self.attack
             } else {
@@ -82,6 +141,7 @@ impl AudioDemodulator for FskDemod {
                 out.push(v);
             }
         }
+        self.up_buf = up;
     }
 }
 

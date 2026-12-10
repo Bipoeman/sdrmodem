@@ -9,6 +9,7 @@ use modem::AudioDemodulator;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut t = AfskTuning::default();
+    let mut p = AfskParams::BELL202;
     for kv in &args[2..] {
         let (k, v) = kv.split_once('=').expect("key=value");
         let f: f64 = v.parse().unwrap();
@@ -17,6 +18,9 @@ fn main() {
             "prelen" => t.prefilter_len_sym = f,
             "lpf" => t.lpf_baud = f,
             "rrc" => t.rrc_beta = f,
+            "mark" => p.mark_hz = f,
+            "space" => p.space_hz = f,
+            "baud" => p.baud = f,
             "lpflen" => t.lpf_len_sym = f,
             "att" => t.agc_attack = f as f32,
             "dec" => t.agc_decay = f as f32,
@@ -27,7 +31,7 @@ fn main() {
     }
     let mut src = FileSource::open(&args[1], &FileOptions::default()).unwrap();
     let fs = src.info().sample_rate;
-    let mut demod = AfskDemod::with_tuning(fs, AfskParams::BELL202, t);
+    let mut demod = AfskDemod::with_tuning(fs, p, t);
     let mut deframer = HdlcDeframer::new();
     let mut buf = SampleBuf::Real(Vec::new());
     let (mut soft, mut hard, mut frames) = (Vec::new(), Vec::new(), Vec::new());

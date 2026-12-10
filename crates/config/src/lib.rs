@@ -75,13 +75,29 @@ impl std::str::FromStr for DeviceKind {
     }
 }
 
-/// Modulation + baud. More modes are added per phase (see TODO.md).
+/// Modulation + baud (+ framing family). More modes are added per phase (see TODO.md).
+///
+/// AX.25-family modes (AFSK, G3RUH, GMSK) decode plain AX.25, FX.25 and IL2P simultaneously.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
-    /// Bell 202 AFSK, 1200 baud (APRS).
+    /// Bell 202 AFSK 1200 baud (VHF APRS / packet), via FM.
     #[serde(alias = "afsk")]
     Afsk1200,
+    /// HF packet: AFSK 1600/1800 Hz, 300 baud, via SSB (USB).
+    Afsk300,
+    /// V.23 AFSK 1300/2100 Hz, 1200 baud, via FM.
+    V23,
+    /// G3RUH/K9NG scrambled FSK via FM, 4800 baud.
+    G3ruh4800,
+    /// G3RUH/K9NG scrambled FSK via FM, 9600 baud.
+    #[serde(alias = "g3ruh", alias = "9600")]
+    G3ruh9600,
+    /// G3RUH/K9NG scrambled FSK via FM, 19200 baud.
+    G3ruh19200,
+    /// GMSK/GFSK (satellites), configurable baud in the channel's `[gmsk]` table.
+    #[serde(alias = "gfsk")]
+    Gmsk,
     /// Semtech SX127x / RFM9x FSK/GFSK packet mode. Parameters in the channel's `[sx127x]` table.
     #[serde(
         alias = "sx1276",
@@ -95,27 +111,72 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Mode; 2] = [Mode::Afsk1200, Mode::Sx127x];
+    pub const ALL: [Mode; 8] = [
+        Mode::Afsk1200,
+        Mode::Afsk300,
+        Mode::V23,
+        Mode::G3ruh4800,
+        Mode::G3ruh9600,
+        Mode::G3ruh19200,
+        Mode::Gmsk,
+        Mode::Sx127x,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Mode::Afsk1200 => "afsk1200",
+            Mode::Afsk300 => "afsk300",
+            Mode::V23 => "v23",
+            Mode::G3ruh4800 => "g3ruh4800",
+            Mode::G3ruh9600 => "g3ruh9600",
+            Mode::G3ruh19200 => "g3ruh19200",
+            Mode::Gmsk => "gmsk",
             Mode::Sx127x => "sx127x",
         }
+    }
+
+    /// AX.25 / FX.25 / IL2P framing (everything except SX127x).
+    pub fn is_ax25(self) -> bool {
+        self != Mode::Sx127x
     }
 }
 
 impl std::str::FromStr for Mode {
     type Err = ConfigError;
     fn from_str(s: &str) -> Result<Self> {
-        match s.to_ascii_lowercase().as_str() {
-            "afsk1200" | "afsk" | "1200" => Ok(Mode::Afsk1200),
-            "sx127x" | "sx1276" | "sx1278" | "rfm9x" | "rfm95" | "rfm96" | "rfm98" => {
-                Ok(Mode::Sx127x)
-            }
-            other => Err(ConfigError::Invalid(format!(
-                "unknown or not yet supported mode '{other}' (available: afsk1200, sx127x)"
-            ))),
+        let v = toml::Value::String(s.to_ascii_lowercase());
+        Mode::deserialize(v).map_err(|_| {
+            let all: Vec<&str> = Mode::ALL.iter().map(|m| m.label()).collect();
+            ConfigError::Invalid(format!(
+                "unknown mode '{s}' (available: {})",
+                all.join(", ")
+            ))
+        })
+    }
+}
+
+/// GMSK/GFSK settings (`mode = "gmsk"`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GmskConfig {
+    pub baud: f64,
+    /// Deviation in Hz; default baud/4 (modulation index 0.5 = MSK).
+    pub deviation: Option<f64>,
+    /// Expected carrier error (Doppler residue, crystals), widens the channel filter.
+    pub freq_tolerance: f64,
+    /// G3RUH scrambler (most amateur GMSK satellites use it).
+    pub scrambler: bool,
+    pub invert: bool,
+}
+
+impl Default for GmskConfig {
+    fn default() -> Self {
+        Self {
+            baud: 9600.0,
+            deviation: None,
+            freq_tolerance: 5000.0,
+            scrambler: true,
+            invert: false,
         }
     }
 }
@@ -143,6 +204,9 @@ pub struct ChannelConfig {
     /// Settings for `mode = "sx127x"` (defaults = SX127x power-on register values).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sx127x: Option<Sx127xConfig>,
+    /// Settings for `mode = "gmsk"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gmsk: Option<GmskConfig>,
 }
 
 /// SX127x FSK packet-engine settings, mirroring the chip's registers.
@@ -266,7 +330,12 @@ impl ChannelConfig {
             kiss_bind: None,
             enabled: true,
             sx127x: (mode == Mode::Sx127x).then(Sx127xConfig::default),
+            gmsk: (mode == Mode::Gmsk).then(GmskConfig::default),
         }
+    }
+
+    pub fn gmsk_or_default(&self) -> GmskConfig {
+        self.gmsk.clone().unwrap_or_default()
     }
 
     /// SX127x settings (defaults when the table is absent).

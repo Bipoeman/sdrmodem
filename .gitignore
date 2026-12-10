@@ -3,3 +3,4 @@
 *.iq
 *.cu8
 *.cs16
+/testdata/gen/

@@ -64,17 +64,21 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [ ] SX127x: TX (P3) — same framer is already there (`framing::sx127x::encode`)
 - [ ] Multi-channel per device (frequency-translating decimating channelizer)
 - [ ] Per-channel KISS TCP port configured per tab
-- [ ] Multiple decoders per channel + de-duplication
-- [ ] AFC / frequency tracking per channel
-- [ ] AFSK variants: 300 (HF), 600, 2400, V.23
-- [ ] G3RUH/K9NG FSK 4800 / 9600 / 19200 (scrambler, clock recovery)
-- [ ] GFSK / GMSK RX (BT 0.3 / 0.5), 1200–19200
-- [ ] FX.25 RX (Reed-Solomon, correlation tags)
-- [ ] IL2P RX
+- [x] Parallel decoders per channel (HDLC + FX.25 + IL2P) with de-duplication
+- [ ] Multiple slicers / demodulator variants per channel (Dire Wolf "+" style)
+- [x] Carrier-offset measurement per FM channel
+- [ ] AFC: steer the channel NCO from the measured offset (optional per channel)
+- [x] AFSK variants: 300 baud HF (via USB front end), V.23
+- [ ] AFSK 600 / 2400 (need a reference for the tone plan SoundModem uses)
+- [x] G3RUH/K9NG FSK 4800 / 9600 / 19200 (scrambler, clock recovery) — matches Dire Wolf on gen_packets references
+- [x] GFSK / GMSK RX (`mode = "gmsk"`, configurable baud/deviation/scrambler)
+- [ ] GMSK: validate on a real satellite recording (SatNOGS)
+- [x] FX.25 RX (Reed-Solomon, correlation tags) — interoperates with Dire Wolf
+- [x] IL2P RX (both polarities, header types 0/1) — interoperates with Dire Wolf
 - [ ] Optional bit-error recovery (fix-bits / Chase), off by default
 - [ ] Eye diagram scope
 - [ ] Loopback test harness: channel model (AWGN, freq/clock offset) + PER vs Eb/N0 regression in CI
-- [ ] 9600 G3RUH golden recordings + expected counts
+- [x] Reference recordings via `scripts/gen-reference.sh` (Dire Wolf gen_packets) + `atest` baselines; regression test `--test genref`
 - **Done when:** APRS 1200 + 9600 packet + a GMSK satellite recording decode simultaneously in one tab.
 
 ### P3 — Transmit + Gpredict control
