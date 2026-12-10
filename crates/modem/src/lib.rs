@@ -4,6 +4,7 @@
 //! and whose magnitude is a confidence. Line bits are still NRZI-encoded; framing handles that.
 
 pub mod afsk;
+pub mod fsk;
 pub mod pll;
 
 /// Soft line bit: sign = decision, magnitude = confidence.

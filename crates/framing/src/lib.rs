@@ -3,6 +3,7 @@
 pub mod ax25;
 pub mod crc;
 pub mod hdlc;
+pub mod sx127x;
 
 /// A decoded link-layer frame: payload without FCS, plus metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]

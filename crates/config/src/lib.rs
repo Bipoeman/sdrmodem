@@ -80,7 +80,29 @@ impl std::str::FromStr for DeviceKind {
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     /// Bell 202 AFSK, 1200 baud (APRS).
+    #[serde(alias = "afsk")]
     Afsk1200,
+    /// Semtech SX127x / RFM9x FSK/GFSK packet mode. Parameters in the channel's `[sx127x]` table.
+    #[serde(
+        alias = "sx1276",
+        alias = "sx1278",
+        alias = "rfm9x",
+        alias = "rfm95",
+        alias = "rfm96",
+        alias = "rfm98"
+    )]
+    Sx127x,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 2] = [Mode::Afsk1200, Mode::Sx127x];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Afsk1200 => "afsk1200",
+            Mode::Sx127x => "sx127x",
+        }
+    }
 }
 
 impl std::str::FromStr for Mode {
@@ -88,8 +110,11 @@ impl std::str::FromStr for Mode {
     fn from_str(s: &str) -> Result<Self> {
         match s.to_ascii_lowercase().as_str() {
             "afsk1200" | "afsk" | "1200" => Ok(Mode::Afsk1200),
+            "sx127x" | "sx1276" | "sx1278" | "rfm9x" | "rfm95" | "rfm96" | "rfm98" => {
+                Ok(Mode::Sx127x)
+            }
             other => Err(ConfigError::Invalid(format!(
-                "unknown or not yet supported mode '{other}' (available: afsk1200)"
+                "unknown or not yet supported mode '{other}' (available: afsk1200, sx127x)"
             ))),
         }
     }
@@ -115,6 +140,115 @@ pub struct ChannelConfig {
     pub kiss_bind: Option<IpAddr>,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Settings for `mode = "sx127x"` (defaults = SX127x power-on register values).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sx127x: Option<Sx127xConfig>,
+}
+
+/// SX127x FSK packet-engine settings, mirroring the chip's registers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Sx127xConfig {
+    /// Bit rate in bit/s (RegBitrate). Power-on default 4800.
+    pub bitrate: f64,
+    /// Frequency deviation in Hz (RegFdev). Power-on default 5000.
+    pub deviation: f64,
+    /// Expected carrier frequency error in Hz (crystal tolerance of both ends); widens the
+    /// channel filter.
+    pub freq_tolerance: f64,
+    /// Sync word as hex, 1–8 bytes (RegSyncValue1..8 × SyncSize+1). Default "01010101".
+    pub sync_word: String,
+    /// Sync-word bit errors tolerated.
+    pub sync_errors: u32,
+    /// "variable" (length byte) or the fixed payload length in bytes (address included).
+    pub length: Sx127xLength,
+    /// An address byte follows the length byte (AddressFiltering != off).
+    pub address: bool,
+    /// "ccitt", "ibm" or "none".
+    pub crc: String,
+    /// PN9 data whitening (DcFree = whitening).
+    pub whitening: bool,
+    /// Swap the meaning of +/- deviation.
+    pub invert: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Sx127xLength {
+    Fixed(u16),
+    Variable(String),
+}
+
+impl Default for Sx127xConfig {
+    fn default() -> Self {
+        Self {
+            bitrate: 4800.0,
+            deviation: 5000.0,
+            freq_tolerance: 10_000.0,
+            sync_word: "01010101".into(),
+            sync_errors: 0,
+            length: Sx127xLength::Variable("variable".into()),
+            address: false,
+            crc: "ccitt".into(),
+            whitening: false,
+            invert: false,
+        }
+    }
+}
+
+impl Sx127xConfig {
+    /// Sync word bytes.
+    pub fn sync_bytes(&self) -> Result<Vec<u8>> {
+        let h: String = self
+            .sync_word
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '_')
+            .collect();
+        let h = h.trim_start_matches("0x");
+        if h.is_empty() || !h.len().is_multiple_of(2) || h.len() > 16 {
+            return Err(ConfigError::Invalid(format!(
+                "sync_word '{}' must be 1-8 bytes of hex",
+                self.sync_word
+            )));
+        }
+        (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16))
+            .collect::<std::result::Result<Vec<u8>, _>>()
+            .map_err(|_| ConfigError::Invalid(format!("sync_word '{}' is not hex", self.sync_word)))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.sync_bytes()?;
+        if !(100.0..=300_000.0).contains(&self.bitrate) {
+            return Err(ConfigError::Invalid(format!(
+                "sx127x bitrate {} outside 100..300000",
+                self.bitrate
+            )));
+        }
+        if !(100.0..=200_000.0).contains(&self.deviation) {
+            return Err(ConfigError::Invalid(format!(
+                "sx127x deviation {} outside 100..200000",
+                self.deviation
+            )));
+        }
+        if !["ccitt", "ibm", "none"].contains(&self.crc.to_ascii_lowercase().as_str()) {
+            return Err(ConfigError::Invalid(format!(
+                "sx127x crc '{}' must be ccitt, ibm or none",
+                self.crc
+            )));
+        }
+        match &self.length {
+            Sx127xLength::Variable(s) if s.eq_ignore_ascii_case("variable") => {}
+            Sx127xLength::Fixed(n) if (1..=2047).contains(n) => {}
+            other => {
+                return Err(ConfigError::Invalid(format!(
+                    "sx127x length {other:?}: use \"variable\" or 1..2047"
+                )))
+            }
+        }
+        Ok(())
+    }
 }
 
 fn yes() -> bool {
@@ -131,7 +265,13 @@ impl ChannelConfig {
             kiss_port: None,
             kiss_bind: None,
             enabled: true,
+            sx127x: (mode == Mode::Sx127x).then(Sx127xConfig::default),
         }
+    }
+
+    /// SX127x settings (defaults when the table is absent).
+    pub fn sx127x_or_default(&self) -> Sx127xConfig {
+        self.sx127x.clone().unwrap_or_default()
     }
 }
 
@@ -250,7 +390,11 @@ impl Profile {
             if d.kind != DeviceKind::File && d.center_freq.is_none() {
                 // Default the centre 250 kHz above the first channel, so the channel stays clear
                 // of the DC spike that zero-IF receivers (RTL-SDR) have at the centre.
-                d.center_freq = d.channels.iter().find_map(|c| c.freq).map(|f| f + CENTER_OFFSET_HZ);
+                d.center_freq = d
+                    .channels
+                    .iter()
+                    .find_map(|c| c.freq)
+                    .map(|f| f + CENTER_OFFSET_HZ);
                 if d.center_freq.is_none() {
                     return Err(ConfigError::Invalid(format!(
                         "device '{}' needs center_freq (or a channel freq)",
@@ -262,6 +406,11 @@ impl Profile {
             for (ci, c) in d.channels.iter_mut().enumerate() {
                 if c.name.is_none() {
                     c.name = Some(format!("{dname}-ch{ci}"));
+                }
+                if c.mode == Mode::Sx127x {
+                    c.sx127x
+                        .get_or_insert_with(Sx127xConfig::default)
+                        .validate()?;
                 }
                 if c.kiss_port.is_none() {
                     while used.contains(&next) {
@@ -408,6 +557,38 @@ mod tests {
         let mut p = Profile { devices: vec![d] };
         p.finalize().unwrap();
         assert_eq!(p.devices[0].center_freq, Some(144_640_000.0));
+    }
+
+    #[test]
+    fn sx127x_table_parses_with_defaults() {
+        let text = r#"
+            [[device]]
+            kind = "file"
+            input = "x.cu8"
+            sample_rate = 1000000
+
+            [[device.channel]]
+            mode = "sx1278"
+            [device.channel.sx127x]
+            bitrate = 9600
+            sync_word = "2D D4"
+            length = 16
+            whitening = true
+        "#;
+        let mut p: Profile = toml::from_str(text).unwrap();
+        p.finalize().unwrap();
+        let c = p.devices[0].channels[0].sx127x.clone().unwrap();
+        assert_eq!(c.bitrate, 9600.0);
+        assert_eq!(c.deviation, 5000.0);
+        assert_eq!(c.sync_bytes().unwrap(), vec![0x2D, 0xD4]);
+        assert_eq!(c.length, Sx127xLength::Fixed(16));
+        let again: Profile = toml::from_str(&p.to_toml()).unwrap();
+        assert_eq!(again, p);
+        let bad = Sx127xConfig {
+            sync_word: "xyz".into(),
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err());
     }
 
     #[test]

@@ -1,30 +1,81 @@
 //! Per-channel receive chain.
 //!
-//! IQ input:    NCO shift → multi-stage decimation → FM discriminator → audio demod → HDLC
-//! Audio input: audio demod → HDLC
+//! IQ input:    NCO shift → multi-stage decimation → FM discriminator → demod → deframer
+//! Audio input: demod → deframer
+//!
+//! Deframer per mode: HDLC/AX.25 (AFSK) or the SX127x packet engine.
 
 use dsp::fm::FmDiscriminator;
 use dsp::nco::Nco;
 use dsp::resample::MultiStageDecimator;
 use dsp::C32;
 use framing::hdlc::HdlcDeframer;
+use framing::sx127x::{CrcType, LengthMode, Sx127xDeframer, Sx127xFormat};
 use framing::Frame;
 use modem::afsk::{AfskDemod, AfskParams};
+use modem::fsk::{FskDemod, FskParams};
 use modem::{AudioDemodulator, SoftBit};
 
-use config::Mode;
+use config::{ChannelConfig, Mode, Sx127xLength};
 
-/// Channel plan per mode: (minimum audio rate, one-sided passband, FM deviation used to scale
-/// the discriminator).
-pub fn channel_plan(mode: Mode) -> (f64, f64, f64) {
-    match mode {
+/// Channel plan: (minimum channel rate, one-sided passband, FM deviation used to scale the
+/// discriminator).
+pub fn channel_plan(cfg: &ChannelConfig) -> (f64, f64, f64) {
+    match cfg.mode {
         Mode::Afsk1200 => (22_000.0, 7_000.0, 5_000.0),
+        Mode::Sx127x => {
+            let s = cfg.sx127x_or_default();
+            // Carson half-bandwidth plus the expected carrier error.
+            let passband = s.deviation + 0.75 * s.bitrate + s.freq_tolerance;
+            let min_rate = (8.0 * s.bitrate).max(2.4 * passband);
+            (min_rate, passband, s.deviation + s.freq_tolerance)
+        }
     }
 }
 
 /// One-sided channel bandwidth in Hz (for spectrum markers).
-pub fn channel_halfwidth(mode: Mode) -> f64 {
-    channel_plan(mode).1
+pub fn channel_halfwidth(cfg: &ChannelConfig) -> f64 {
+    channel_plan(cfg).1
+}
+
+fn sx127x_format(cfg: &ChannelConfig) -> Sx127xFormat {
+    let s = cfg.sx127x_or_default();
+    Sx127xFormat {
+        sync: s.sync_bytes().unwrap_or_else(|_| vec![0x01; 4]),
+        sync_errors: s.sync_errors,
+        length: match s.length {
+            Sx127xLength::Fixed(n) => LengthMode::Fixed(n as usize),
+            Sx127xLength::Variable(_) => LengthMode::Variable,
+        },
+        address: s.address,
+        crc: match s.crc.to_ascii_lowercase().as_str() {
+            "ibm" => CrcType::Ibm,
+            "none" => CrcType::None,
+            _ => CrcType::Ccitt,
+        },
+        whitening: s.whitening,
+    }
+}
+
+enum Deframer {
+    Hdlc(HdlcDeframer),
+    Sx127x(Sx127xDeframer),
+}
+
+impl Deframer {
+    fn push(&mut self, bits: &[u8], out: &mut Vec<Frame>) {
+        match self {
+            Deframer::Hdlc(d) => d.push(bits, out),
+            Deframer::Sx127x(d) => d.push(bits, out),
+        }
+    }
+
+    fn bad(&self) -> u64 {
+        match self {
+            Deframer::Hdlc(d) => d.bad_fcs,
+            Deframer::Sx127x(d) => d.bad_crc,
+        }
+    }
 }
 
 struct IqFrontEnd {
@@ -39,7 +90,7 @@ struct IqFrontEnd {
 pub struct ChannelRx {
     front: Option<IqFrontEnd>,
     demod: Box<dyn AudioDemodulator>,
-    deframer: HdlcDeframer,
+    deframer: Deframer,
     audio: Vec<f32>,
     soft: Vec<SoftBit>,
     hard: Vec<u8>,
@@ -55,13 +106,13 @@ fn db(power: f32) -> f32 {
 
 impl ChannelRx {
     /// Audio-input channel (WAV/FLAC or an external FM receiver).
-    pub fn for_audio(mode: Mode, sample_rate: f64) -> Self {
-        Self::build(None, mode, sample_rate)
+    pub fn for_audio(cfg: &ChannelConfig, sample_rate: f64) -> Self {
+        Self::build(None, cfg, sample_rate)
     }
 
     /// IQ-input channel at `offset_hz` from the stream centre.
-    pub fn for_iq(mode: Mode, sample_rate: f64, offset_hz: f64) -> Self {
-        let (min_rate, passband, dev) = channel_plan(mode);
+    pub fn for_iq(cfg: &ChannelConfig, sample_rate: f64, offset_hz: f64) -> Self {
+        let (min_rate, passband, dev) = channel_plan(cfg);
         let decim = MultiStageDecimator::design(sample_rate, min_rate, passband, 60.0);
         let rate = decim.out_rate();
         let front = IqFrontEnd {
@@ -72,17 +123,32 @@ impl ChannelRx {
             shifted: Vec::new(),
             baseband: Vec::new(),
         };
-        Self::build(Some(front), mode, rate)
+        Self::build(Some(front), cfg, rate)
     }
 
-    fn build(front: Option<IqFrontEnd>, mode: Mode, audio_rate: f64) -> Self {
-        let demod: Box<dyn AudioDemodulator> = match mode {
-            Mode::Afsk1200 => Box::new(AfskDemod::new(audio_rate, AfskParams::BELL202)),
+    fn build(front: Option<IqFrontEnd>, cfg: &ChannelConfig, audio_rate: f64) -> Self {
+        let (demod, deframer): (Box<dyn AudioDemodulator>, Deframer) = match cfg.mode {
+            Mode::Afsk1200 => (
+                Box::new(AfskDemod::new(audio_rate, AfskParams::BELL202)),
+                Deframer::Hdlc(HdlcDeframer::new()),
+            ),
+            Mode::Sx127x => {
+                let s = cfg.sx127x_or_default();
+                let p = FskParams {
+                    bitrate: s.bitrate,
+                    deviation: s.deviation,
+                    invert: s.invert,
+                };
+                (
+                    Box::new(FskDemod::new(audio_rate, p)),
+                    Deframer::Sx127x(Sx127xDeframer::new(sx127x_format(cfg))),
+                )
+            }
         };
         Self {
             front,
             demod,
-            deframer: HdlcDeframer::new(),
+            deframer,
             audio: Vec::new(),
             soft: Vec::new(),
             hard: Vec::new(),
@@ -97,7 +163,7 @@ impl ChannelRx {
     }
 
     pub fn bad_fcs(&self) -> u64 {
-        self.deframer.bad_fcs
+        self.deframer.bad()
     }
 
     pub fn level_db(&self) -> f32 {
@@ -224,7 +290,7 @@ pub(crate) mod tests {
     #[test]
     fn iq_fm_afsk_offset_channel() {
         let iq = fm_afsk_iq(25_000.0, 5);
-        let mut ch = ChannelRx::for_iq(Mode::Afsk1200, 240_000.0, 25_000.0);
+        let mut ch = ChannelRx::for_iq(&ChannelConfig::new(Mode::Afsk1200), 240_000.0, 25_000.0);
         assert!(ch.audio_rate() >= 22_000.0);
         assert_eq!(decode(&mut ch, &iq), 5);
         assert!(ch.level_db() > -10.0, "level {}", ch.level_db());
@@ -233,7 +299,7 @@ pub(crate) mod tests {
     #[test]
     fn retune_moves_channel() {
         let iq = fm_afsk_iq(-40_000.0, 3);
-        let mut ch = ChannelRx::for_iq(Mode::Afsk1200, 240_000.0, 25_000.0);
+        let mut ch = ChannelRx::for_iq(&ChannelConfig::new(Mode::Afsk1200), 240_000.0, 25_000.0);
         assert_eq!(decode(&mut ch, &iq), 0, "wrong frequency must not decode");
         ch.set_offset(-40_000.0);
         assert!((ch.offset() + 40_000.0).abs() < 1e-6);
@@ -244,7 +310,7 @@ pub(crate) mod tests {
     fn audio_tap_receives_audio() {
         let (prod, mut cons) = rtrb::RingBuffer::new(1 << 20);
         let iq = fm_afsk_iq(0.0, 1);
-        let mut ch = ChannelRx::for_iq(Mode::Afsk1200, 240_000.0, 0.0);
+        let mut ch = ChannelRx::for_iq(&ChannelConfig::new(Mode::Afsk1200), 240_000.0, 0.0);
         ch.set_audio_tap(Some(prod));
         decode(&mut ch, &iq);
         let expected = iq.len() as f64 / 240_000.0 * ch.audio_rate();

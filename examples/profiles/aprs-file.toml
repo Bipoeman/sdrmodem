@@ -28,3 +28,28 @@ kiss_port = 8001              # omit to auto-assign from 8001
 # name = "aprs"
 # mode = "afsk1200"
 # freq = 144390000            # or: offset = -410000
+
+# SX127x / RFM9x FSK packet channel (433 MHz example):
+#
+# [[device]]
+# name = "433"
+# kind = "rtlsdr"
+# center_freq = 434170000
+#
+# [[device.channel]]
+# name = "sensors"
+# mode = "sx127x"               # aliases: sx1276, sx1278, rfm9x, rfm95
+# freq = 433920000
+# kiss_port = 8010
+#
+# [device.channel.sx127x]       # every key optional; defaults = SX127x power-on values
+# bitrate = 9600                # RegBitrate (default 4800)
+# deviation = 4800              # RegFdev in Hz (default 5000)
+# freq_tolerance = 10000        # expected crystal error, widens the filter
+# sync_word = "2DD4"            # hex, 1-8 bytes (default "01010101")
+# sync_errors = 0
+# length = "variable"           # or a fixed length in bytes, e.g. 32
+# address = false               # address byte after the length byte
+# crc = "ccitt"                 # ccitt | ibm | none
+# whitening = false             # PN9
+# invert = false                # swap +/- deviation if nothing decodes

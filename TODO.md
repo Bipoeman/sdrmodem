@@ -56,6 +56,12 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 
 ### P2 — More RX modes, multi-channel
 
+- [x] Dedicated `sx127x` mode (Semtech SX127x / RFM9x FSK packet engine): 2-FSK/GFSK demod with
+      carrier-offset tracking, sync word, variable/fixed length, address byte, CRC CCITT/IBM,
+      PN9 whitening; profile `[device.channel.sx127x]`, CLI `--mode sx127x --sx key=value`, GUI editor
+- [ ] SX127x: verify against a real SX1278 capture (CRC/whitening byte coverage, IBM "alternate whitening")
+- [ ] SX127x: Manchester encoding, preamble-polarity, CRC-off length-byte sanity checks
+- [ ] SX127x: TX (P3) — same framer is already there (`framing::sx127x::encode`)
 - [ ] Multi-channel per device (frequency-translating decimating channelizer)
 - [ ] Per-channel KISS TCP port configured per tab
 - [ ] Multiple decoders per channel + de-duplication

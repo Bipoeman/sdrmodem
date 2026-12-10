@@ -444,7 +444,7 @@ impl Tab {
                         };
                         dot(ui, dcd_col).on_hover_text("DCD: data carrier detected");
                         ui.strong(c.name.clone().unwrap_or_else(|| format!("ch{i}")));
-                        ui.label(RichText::new(format!("{:?}", c.mode).to_lowercase()).weak());
+                        ui.label(RichText::new(c.mode.label()).weak());
                     });
                     let freq = st.as_ref().map(|s| s.freq).or(c.freq);
                     if let Some(f) = freq {
@@ -573,9 +573,88 @@ impl Tab {
                     }
                 });
                 ui.end_row();
+                ui.add_enabled_ui(!running, |ui| ui.label("Mode"));
+                ui.add_enabled_ui(!running, |ui| {
+                    let ch = &mut self.cfg.channels[i];
+                    egui::ComboBox::from_id_salt("chmode").selected_text(ch.mode.label()).show_ui(ui, |ui| {
+                        for m in Mode::ALL {
+                            if ui.selectable_value(&mut ch.mode, m, m.label()).changed() && m == Mode::Sx127x {
+                                ch.sx127x.get_or_insert_with(Default::default);
+                            }
+                        }
+                    });
+                })
+                .response
+                .on_hover_text("Change while stopped");
+                ui.end_row();
             });
+            if self.cfg.channels[i].mode == Mode::Sx127x {
+                ui.add_enabled_ui(!running, |ui| {
+                    sx127x_editor(
+                        ui,
+                        self.cfg.channels[i]
+                            .sx127x
+                            .get_or_insert_with(Default::default),
+                    )
+                });
+            }
         }
     }
+}
+
+/// SX127x packet settings (mirrors the chip registers).
+fn sx127x_editor(ui: &mut egui::Ui, s: &mut config::Sx127xConfig) {
+    ui.label(RichText::new("SX127x FSK packet settings").weak())
+        .on_hover_text("Copy these from the transmitter's register setup / library config. Change while stopped.");
+    egui::Grid::new("sx127x").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+        ui.label("Bit rate");
+        ui.add(egui::DragValue::new(&mut s.bitrate).range(100.0..=300_000.0).suffix(" bps").speed(100.0))
+            .on_hover_text("RegBitrate. Power-on default 4800");
+        ui.end_row();
+        ui.label("Deviation");
+        ui.add(egui::DragValue::new(&mut s.deviation).range(100.0..=200_000.0).suffix(" Hz").speed(100.0))
+            .on_hover_text("RegFdev. Power-on default 5000 Hz");
+        ui.end_row();
+        ui.label("Freq. tolerance");
+        ui.add(egui::DragValue::new(&mut s.freq_tolerance).range(0.0..=100_000.0).suffix(" Hz").speed(100.0))
+            .on_hover_text("Expected carrier error (crystals). Widens the channel filter; ~20 ppm ≈ 9 kHz at 433 MHz");
+        ui.end_row();
+        ui.label("Sync word");
+        let ok = s.sync_bytes().is_ok();
+        ui.add(egui::TextEdit::singleline(&mut s.sync_word).desired_width(140.0).text_color_opt((!ok).then_some(Color32::LIGHT_RED)))
+            .on_hover_text("Hex, 1-8 bytes (RegSyncValue1..). Power-on default 01010101");
+        ui.end_row();
+        ui.label("Sync errors");
+        ui.add(egui::DragValue::new(&mut s.sync_errors).range(0..=8)).on_hover_text("Bit errors tolerated in the sync word");
+        ui.end_row();
+        ui.label("Length");
+        let mut fixed = matches!(s.length, config::Sx127xLength::Fixed(_));
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut fixed, "fixed").on_hover_text("Off = variable length (length byte after the sync word)").changed() {
+                s.length = if fixed { config::Sx127xLength::Fixed(16) } else { config::Sx127xLength::Variable("variable".into()) };
+            }
+            if let config::Sx127xLength::Fixed(n) = &mut s.length {
+                ui.add(egui::DragValue::new(n).range(1..=2047).suffix(" B"));
+            }
+        });
+        ui.end_row();
+        ui.label("Address byte");
+        ui.checkbox(&mut s.address, "").on_hover_text("Node address byte after the length byte (kept in the output)");
+        ui.end_row();
+        ui.label("CRC");
+        egui::ComboBox::from_id_salt("sxcrc").selected_text(s.crc.clone()).show_ui(ui, |ui| {
+            for c in ["ccitt", "ibm", "none"] {
+                ui.selectable_value(&mut s.crc, c.to_string(), c);
+            }
+        });
+        ui.end_row();
+        ui.label("Whitening");
+        ui.checkbox(&mut s.whitening, "").on_hover_text("PN9 data whitening (DcFree = 10)");
+        ui.end_row();
+        ui.label("Invert");
+        ui.checkbox(&mut s.invert, "").on_hover_text("Swap mark/space if nothing decodes");
+        ui.end_row();
+    });
 }
 
 /// Widget for one parameter; returns a new value when changed.

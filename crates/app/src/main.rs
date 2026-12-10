@@ -76,9 +76,15 @@ struct Cli {
     #[arg(long, value_name = "HZ", value_parser = parse_freq_arg, allow_negative_numbers = true)]
     offset: Option<f64>,
 
-    /// Modem mode (first channel): afsk1200.
+    /// Modem mode (first channel): afsk1200, sx127x.
     #[arg(long, value_name = "MODE")]
     mode: Option<Mode>,
+
+    /// SX127x setting for the first channel, repeatable: --sx bitrate=9600 --sx sync_word=2DD4
+    /// (keys: bitrate, deviation, freq_tolerance, sync_word, sync_errors, length, address, crc,
+    /// whitening, invert).
+    #[arg(long = "sx", value_name = "KEY=VALUE")]
+    sx: Vec<String>,
 
     /// KISS TCP port (first channel). Default 8001, then sequential.
     #[arg(long, value_name = "PORT")]
@@ -194,6 +200,25 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
         if let Some(o) = cli.offset {
             ch.offset = Some(o);
             ch.freq = None;
+        }
+        if !cli.sx.is_empty() {
+            if ch.mode != Mode::Sx127x {
+                bail!("--sx needs --mode sx127x");
+            }
+            let current = ch.sx127x.clone().unwrap_or_default();
+            let mut table = toml::Table::try_from(&current).context("sx127x settings")?;
+            for kv in &cli.sx {
+                let (k, mut v) = parse_set(kv)?;
+                // Sync words like 2DD4 or 0101 must stay strings.
+                if k == "sync_word" {
+                    v = toml::Value::String(kv.split_once('=').unwrap().1.trim().to_string());
+                }
+                table.insert(k, v);
+            }
+            ch.sx127x = Some(table.try_into().context("invalid --sx setting")?);
+        }
+        if ch.mode == Mode::Sx127x && ch.sx127x.is_none() {
+            ch.sx127x = Some(Default::default());
         }
         if let Some(p) = cli.kiss_port {
             ch.kiss_port = Some(p);

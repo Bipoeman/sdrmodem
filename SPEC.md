@@ -39,6 +39,7 @@ Modes are a combination of **modulation × baud × framing**, selected per chann
 | AFSK | Bell 202 (1200/2200), V.23, HF 300 (200 Hz shift), 2400 | 300, 600, 1200, 2400 | audio after FM demod |
 | FSK (G3RUH/K9NG) | 2-level, baseband FSK via FM discriminator, scrambled | 4800, 9600, 19200 | FM demod |
 | GFSK / GMSK | BT selectable (0.3/0.5) | 1200 – 19200 | FM demod (RX) / direct IQ (TX) |
+| SX127x / RFM9x FSK | 2-FSK / GFSK, configurable deviation, carrier-offset tolerant | 100 – 300 000 bit/s | FM demod |
 | Audio-PSK (SoundModem-compatible) | BPSK, QPSK on an audio sub-carrier through an FM radio | BPSK 300–2400, QPSK 2400–4800 | audio after FM demod |
 | RF-PSK | BPSK, QPSK directly on the carrier (satellites, S-band), RRC shaped, optional differential coding | user-selectable (presets 1200, 2400, 4800, 9600, …) | complex baseband |
 
@@ -49,6 +50,9 @@ Not supported: 4FSK. 8PSK: later or never.
 - **AX.25** over HDLC with NRZI; G3RUH scrambler on/off.
 - **FX.25** (Reed-Solomon wrapped AX.25) — RX and TX.
 - **IL2P** — RX and TX (UZ7HO/Dire Wolf compatible).
+- **SX127x packet engine** (dedicated `sx127x` mode): preamble, 1–8-byte sync word,
+  variable (length byte) or fixed length, optional address byte, CRC-16 CCITT/IBM, PN9
+  whitening. The payload (address included) is delivered as an opaque KISS frame.
 - **Raw sync-word frames** for non-AX.25 satellites: configurable sync word, length, CRC,
   scrambler, and (later phase) CCSDS convolutional + RS FEC. Delivered as opaque KISS frames.
 - Frames failing CRC/FEC are **dropped**.

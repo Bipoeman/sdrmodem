@@ -218,10 +218,8 @@ impl DeviceRunner {
 
     fn build_rx(&self, cfg: &ChannelConfig, freq: f64) -> ChannelRx {
         match self.info.kind {
-            StreamKind::Audio => ChannelRx::for_audio(cfg.mode, self.info.sample_rate),
-            StreamKind::Iq => {
-                ChannelRx::for_iq(cfg.mode, self.info.sample_rate, freq - self.center())
-            }
+            StreamKind::Audio => ChannelRx::for_audio(cfg, self.info.sample_rate),
+            StreamKind::Iq => ChannelRx::for_iq(cfg, self.info.sample_rate, freq - self.center()),
         }
     }
 
@@ -412,7 +410,7 @@ impl DeviceRunner {
                     mode: c.cfg.mode,
                     freq: c.freq,
                     offset: c.freq - self.center(),
-                    halfwidth: channel_halfwidth(c.cfg.mode),
+                    halfwidth: channel_halfwidth(&c.cfg),
                     kiss: c.kiss.local_addr(),
                     clients: c.kiss.client_count(),
                     frames: c.frames,
@@ -714,12 +712,13 @@ impl DeviceRunner {
             for f in frames.drain(..) {
                 ch.frames += 1;
                 ch.kiss.broadcast(&f.data);
-                let tnc2 = Ax25Frame::parse(&f.data).ok().map(|a| a.to_tnc2());
+                let tnc2 = match ch.cfg.mode {
+                    config::Mode::Afsk1200 => Ax25Frame::parse(&f.data).ok().map(|a| a.to_tnc2()),
+                    _ => None,
+                };
                 match &tnc2 {
                     Some(t) => tracing::info!(target: "frames", "[{cname}] {t}"),
-                    None => {
-                        tracing::info!(target: "frames", "[{cname}] <{} bytes, not AX.25>", f.data.len())
-                    }
+                    None => tracing::info!(target: "frames", "[{cname}] {}", describe_raw(&f.data)),
                 }
                 if let Some(ev) = events {
                     let _ = ev.send(EngineEvent::Frame {
@@ -734,6 +733,22 @@ impl DeviceRunner {
             }
         }
     }
+}
+
+/// Hex dump plus printable ASCII for frames that are not AX.25.
+pub fn describe_raw(data: &[u8]) -> String {
+    let hex: Vec<String> = data.iter().map(|b| format!("{b:02x}")).collect();
+    let ascii: String = data
+        .iter()
+        .map(|&b| {
+            if (0x20..0x7f).contains(&b) {
+                b as char
+            } else {
+                '.'
+            }
+        })
+        .collect();
+    format!("{} bytes: {} |{}|", data.len(), hex.join(" "), ascii)
 }
 
 /// Stand-in while a device is being reopened.
@@ -843,6 +858,91 @@ mod tests {
         assert!((peak as i32 - 299).abs() < 25, "peak bin {peak}");
         let st = taps.status.lock().unwrap();
         assert!(st.finished);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn sx127x_gfsk_iq_end_to_end() {
+        use framing::sx127x::{encode, CrcType, LengthMode, Sx127xFormat};
+        use modem::fsk::{FskMod, FskParams};
+        use modem::AudioModulator;
+
+        let fs = 1_000_000.0;
+        let offset = 150_000.0 + 7_000.0; // channel offset + crystal error
+        let fmt = Sx127xFormat {
+            sync: vec![0x2D, 0xD4],
+            length: LengthMode::Variable,
+            crc: CrcType::Ibm,
+            whitening: true,
+            ..Default::default()
+        };
+        let p = FskParams {
+            bitrate: 9_600.0,
+            deviation: 4_800.0,
+            invert: false,
+        };
+        let mut iq = Vec::new();
+        let mut phase = 0.0f64;
+        let mut seed = 1u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let mut sent = Vec::new();
+        for i in 0..6 {
+            // ~20 ms of noise only, then a burst.
+            for _ in 0..20_000 {
+                iq.push(dsp::C32::new(0.2 * noise(), 0.2 * noise()));
+            }
+            let body = format!("SX1278 telemetry #{i}").into_bytes();
+            let mut bits = encode(&fmt, &body, 5);
+            bits.extend([0u8; 8]);
+            sent.push(body);
+            let mut freq = Vec::new();
+            FskMod::new(fs, p, Some(0.5)).modulate(&bits, &mut freq);
+            for f in freq {
+                phase += std::f64::consts::TAU * (f as f64 + offset) / fs;
+                iq.push(dsp::C32::new(
+                    0.5 * phase.cos() as f32 + 0.2 * noise(),
+                    0.5 * phase.sin() as f32 + 0.2 * noise(),
+                ));
+            }
+        }
+        let path = std::env::temp_dir().join(format!("sdrmodem-sx-{}.cf32", std::process::id()));
+        write_cf32(&path, &iq);
+
+        let mut dev = DeviceConfig::new(DeviceKind::File);
+        dev.input = Some(path.clone());
+        dev.sample_rate = Some(fs);
+        dev.center_freq = Some(433_000_000.0);
+        let mut ch = ChannelConfig::new(Mode::Sx127x);
+        ch.freq = Some(433_150_000.0);
+        ch.sx127x = Some(config::Sx127xConfig {
+            bitrate: 9_600.0,
+            deviation: 4_800.0,
+            sync_word: "2DD4".into(),
+            crc: "ibm".into(),
+            whitening: true,
+            ..Default::default()
+        });
+        dev.channels.push(ch);
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let h = DeviceRunner::new(&dev)
+            .unwrap()
+            .spawn(Arc::new(AtomicBool::new(false)), Some(ev_tx))
+            .unwrap();
+        h.join().unwrap();
+        let got: Vec<Vec<u8>> = ev_rx
+            .try_iter()
+            .filter_map(|e| match e {
+                EngineEvent::Frame { data, tnc2, .. } => {
+                    assert!(tnc2.is_none());
+                    Some(data)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got, sent);
         std::fs::remove_file(path).ok();
     }
 }

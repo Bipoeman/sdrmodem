@@ -38,6 +38,15 @@ See [testdata/README.md](testdata/README.md) for all tracks.
 - **Service operation:** SIGTERM shuts down cleanly, SIGHUP reloads the profile, `--log-file` writes
   logs to a file, and `packaging/` has a systemd unit.
 
+**SX127x / RFM9x FSK packets** (`mode = "sx127x"`): 2-FSK/GFSK from 100 bit/s to 300 kbit/s,
+sync word, variable or fixed length, address byte, CRC CCITT/IBM, PN9 whitening. The
+defaults are the chip's power-on values. Example:
+
+```
+sdrmodem --headless --device rtlsdr --freq 433.92M --mode sx1278 \
+         --sx bitrate=9600 --sx deviation=4800 --sx sync_word=2DD4 --sx whitening=true
+```
+
 Not yet: G3RUH/GMSK/FX.25/IL2P (P2), transmit and Pluto (P3), PSK (P4).
 
 ## Build

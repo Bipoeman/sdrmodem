@@ -20,7 +20,10 @@ fn decode(n: u32) -> usize {
         path.display()
     );
     let mut src = FileSource::open(&path, &FileOptions::default()).unwrap();
-    let mut ch = ChannelRx::for_audio(config::Mode::Afsk1200, src.info().sample_rate);
+    let mut ch = ChannelRx::for_audio(
+        &config::ChannelConfig::new(config::Mode::Afsk1200),
+        src.info().sample_rate,
+    );
     let mut buf = SampleBuf::Real(Vec::new());
     let mut frames = Vec::new();
     let mut count = 0;
