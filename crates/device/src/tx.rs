@@ -20,6 +20,11 @@ pub trait TxSink: Send {
     fn sample_rate(&self) -> f64;
     /// RF centre of IQ sinks (Hz); 0 for audio sinks.
     fn center(&self) -> f64;
+    /// Retune for a transmission at `hz`; returns the new centre. Sinks without a tunable LO
+    /// (files) keep their centre.
+    fn tune(&mut self, _hz: f64) -> Result<f64> {
+        Ok(self.center())
+    }
     /// Begin a transmission (PTT on).
     fn key_up(&mut self) -> Result<()>;
     fn write_iq(&mut self, iq: &[C32]) -> Result<()>;

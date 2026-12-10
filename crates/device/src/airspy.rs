@@ -463,5 +463,6 @@ pub fn open(opts: &LiveOptions) -> Result<OpenedDevice> {
     Ok(OpenedDevice {
         source: Box::new(RingSource::new(cons, rate, center, stats, Box::new(driver))),
         control: ctl,
+        tx: None,
     })
 }

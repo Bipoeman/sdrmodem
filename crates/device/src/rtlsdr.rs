@@ -527,5 +527,6 @@ pub fn open(opts: &LiveOptions) -> Result<OpenedDevice> {
             Box::new(driver),
         )),
         control: ctl,
+        tx: None,
     })
 }

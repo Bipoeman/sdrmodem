@@ -63,7 +63,27 @@ reference recordings, made with its `gen_packets` tool:
 - AFC is available per channel.
 - The GUI has an eye-diagram scope.
 
-Not yet: transmit and Pluto (P3), PSK (P4).
+**P3 (transmit and Gpredict) is implemented. On-air tests are pending your hardware.**
+
+- **Pluto clones:** receive and transmit, including full duplex.
+- **TX path:** KISS clients' frames are sent in every receive mode.
+- **Framing:** AX.25, FX.25 or IL2P.
+- **Channel access:** TNC-style (TXDELAY / PERSIST / SLOTTIME / TXTAIL, also settable by KISS commands).
+- **Safety:**
+  - Each tab must be armed before it transmits.
+  - Only frequencies inside the allowed ranges are used.
+  - A watchdog limits transmission length.
+  - The GUI always shows the TX state.
+- **Gpredict:** each channel can run a rigctld-compatible server.
+
+```
+# Test without RF: what you send over KISS ends up in out.wav (decode it with Dire Wolf's atest)
+sdrmodem --headless --input rx.wav --tx-arm --tx-range 144-146 --tx-freq 144.39M --tx-file out.wav
+# Pluto clone, 2 m APRS, Gpredict on localhost:4532
+sdrmodem --headless --device pluto --serial ip:192.168.2.1 --freq 144.39M --tx-arm --tx-range 144-146 --rigctl-port 4532
+```
+
+Not yet: PSK (P4), CCSDS (P5).
 
 ## Build
 

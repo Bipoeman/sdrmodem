@@ -511,6 +511,13 @@ fn run_worker(mut s: TxSetup, rx: Receiver<TxRequest>) {
                 continue;
             }
             let bits = transmission_bits(c.mode, &c.cfg, &c.tx, &batch);
+            // Radios with a tunable TX LO follow the channel TX frequency between transmissions.
+            if let Err(e) = s.sink.tune(freq) {
+                let n = batch.len() as u64;
+                c.shared.refused.fetch_add(n, Ordering::Relaxed);
+                note(&s, format!("TX tune failed: {e}"), true);
+                continue;
+            }
             let m = modulate(
                 c.mode,
                 &c.cfg,

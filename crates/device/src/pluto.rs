@@ -1,0 +1,682 @@
+//! ADALM-Pluto and Pluto clones (Zynq + AD9363/AD9364) via libiio, loaded at runtime.
+//! RX + TX, full duplex. Device selected by URI: `ip:192.168.2.1` (default), `usb:1.2.5`, …
+//!
+//! NOT YET TESTED ON HARDWARE — written against the libiio 0.25 API and the ad9361 driver
+//! attribute names used by ADI's examples.
+
+use std::ffi::{c_char, c_int, c_longlong, c_void, CStr, CString};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
+
+use libloading::Library;
+
+use crate::dynlib::{candidates, open_first, sym};
+use crate::live::{
+    apply_params, capture_ring, CaptureStats, DeviceControl, DeviceListing, LiveOptions,
+    OpenedDevice, RingSource,
+};
+use crate::params::{ParamDesc, ParamKind, ParamValue};
+use crate::tx::{TxKind, TxSink};
+use crate::{DeviceError, Result, C32};
+
+type Ptr = *mut c_void;
+
+#[allow(dead_code)]
+struct Api {
+    lib: Library,
+    create_context_from_uri: unsafe extern "C" fn(*const c_char) -> Ptr,
+    context_destroy: unsafe extern "C" fn(Ptr),
+    context_set_timeout: unsafe extern "C" fn(Ptr, u32) -> c_int,
+    context_find_device: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
+    device_find_channel: unsafe extern "C" fn(Ptr, *const c_char, bool) -> Ptr,
+    channel_attr_write_longlong: unsafe extern "C" fn(Ptr, *const c_char, c_longlong) -> c_int,
+    channel_attr_read_longlong: unsafe extern "C" fn(Ptr, *const c_char, *mut c_longlong) -> c_int,
+    channel_attr_write_double: unsafe extern "C" fn(Ptr, *const c_char, f64) -> c_int,
+    channel_attr_write: unsafe extern "C" fn(Ptr, *const c_char, *const c_char) -> isize,
+    channel_enable: unsafe extern "C" fn(Ptr),
+    channel_disable: unsafe extern "C" fn(Ptr),
+    device_create_buffer: unsafe extern "C" fn(Ptr, usize, bool) -> Ptr,
+    buffer_destroy: unsafe extern "C" fn(Ptr),
+    buffer_refill: unsafe extern "C" fn(Ptr) -> isize,
+    buffer_push: unsafe extern "C" fn(Ptr) -> isize,
+    buffer_start: unsafe extern "C" fn(Ptr) -> *mut c_void,
+    buffer_end: unsafe extern "C" fn(Ptr) -> *mut c_void,
+    buffer_step: unsafe extern "C" fn(Ptr) -> isize,
+    create_scan_context: unsafe extern "C" fn(*const c_char, u32) -> Ptr,
+    scan_context_get_info_list: unsafe extern "C" fn(Ptr, *mut *mut Ptr) -> isize,
+    context_info_get_description: unsafe extern "C" fn(Ptr) -> *const c_char,
+    context_info_get_uri: unsafe extern "C" fn(Ptr) -> *const c_char,
+    context_info_list_free: unsafe extern "C" fn(*mut Ptr),
+    scan_context_destroy: unsafe extern "C" fn(Ptr),
+    strerror: unsafe extern "C" fn(c_int, *mut c_char, usize),
+}
+
+unsafe impl Send for Api {}
+unsafe impl Sync for Api {}
+
+fn api() -> Result<&'static Api> {
+    static API: OnceLock<std::result::Result<Api, String>> = OnceLock::new();
+    API.get_or_init(|| load().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| DeviceError::Library(e.clone()))
+}
+
+fn load() -> Result<Api> {
+    let names = candidates("iio", &["0", "1"]);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let lib = open_first("libiio", &refs)?;
+    // SAFETY: signatures match iio.h (libiio 0.2x).
+    unsafe {
+        Ok(Api {
+            create_context_from_uri: sym(&lib, "iio_create_context_from_uri")?,
+            context_destroy: sym(&lib, "iio_context_destroy")?,
+            context_set_timeout: sym(&lib, "iio_context_set_timeout")?,
+            context_find_device: sym(&lib, "iio_context_find_device")?,
+            device_find_channel: sym(&lib, "iio_device_find_channel")?,
+            channel_attr_write_longlong: sym(&lib, "iio_channel_attr_write_longlong")?,
+            channel_attr_read_longlong: sym(&lib, "iio_channel_attr_read_longlong")?,
+            channel_attr_write_double: sym(&lib, "iio_channel_attr_write_double")?,
+            channel_attr_write: sym(&lib, "iio_channel_attr_write")?,
+            channel_enable: sym(&lib, "iio_channel_enable")?,
+            channel_disable: sym(&lib, "iio_channel_disable")?,
+            device_create_buffer: sym(&lib, "iio_device_create_buffer")?,
+            buffer_destroy: sym(&lib, "iio_buffer_destroy")?,
+            buffer_refill: sym(&lib, "iio_buffer_refill")?,
+            buffer_push: sym(&lib, "iio_buffer_push")?,
+            buffer_start: sym(&lib, "iio_buffer_start")?,
+            buffer_end: sym(&lib, "iio_buffer_end")?,
+            buffer_step: sym(&lib, "iio_buffer_step")?,
+            create_scan_context: sym(&lib, "iio_create_scan_context")?,
+            scan_context_get_info_list: sym(&lib, "iio_scan_context_get_info_list")?,
+            context_info_get_description: sym(&lib, "iio_context_info_get_description")?,
+            context_info_get_uri: sym(&lib, "iio_context_info_get_uri")?,
+            context_info_list_free: sym(&lib, "iio_context_info_list_free")?,
+            scan_context_destroy: sym(&lib, "iio_scan_context_destroy")?,
+            strerror: sym(&lib, "iio_strerror")?,
+            lib,
+        })
+    }
+}
+
+fn errstr(code: c_int) -> String {
+    let Ok(api) = api() else {
+        return format!("error {code}");
+    };
+    let mut buf = [0 as c_char; 128];
+    unsafe { (api.strerror)(code.abs(), buf.as_mut_ptr(), buf.len()) };
+    unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_string_lossy()
+        .to_string()
+}
+
+fn cs(s: &str) -> CString {
+    CString::new(s).expect("no NUL")
+}
+
+pub const DEFAULT_URI: &str = "ip:192.168.2.1";
+pub const SAMPLE_RATES: &[f64] = &[
+    2_100_000.0,
+    2_400_000.0,
+    3_000_000.0,
+    4_000_000.0,
+    5_000_000.0,
+    6_000_000.0,
+    8_000_000.0,
+    10_000_000.0,
+];
+pub const DEFAULT_RATE: f64 = 2_400_000.0;
+/// TX LO sits this far below the TX frequency so LO leakage stays off the signal.
+pub const TX_IF: f64 = 100_000.0;
+
+/// USB-attached Plutos (network ones are reached by URI, default ip:192.168.2.1).
+pub fn list() -> Result<Vec<DeviceListing>> {
+    let api = api()?;
+    let mut out = Vec::new();
+    unsafe {
+        let sc = (api.create_scan_context)(cs("usb").as_ptr(), 0);
+        if sc.is_null() {
+            return Ok(out);
+        }
+        let mut list: *mut Ptr = std::ptr::null_mut();
+        let n = (api.scan_context_get_info_list)(sc, &mut list);
+        for i in 0..n.max(0) as usize {
+            let info = *list.add(i);
+            let uri = CStr::from_ptr((api.context_info_get_uri)(info))
+                .to_string_lossy()
+                .to_string();
+            let desc = CStr::from_ptr((api.context_info_get_description)(info))
+                .to_string_lossy()
+                .to_string();
+            if desc.to_ascii_lowercase().contains("pluto")
+                || desc.contains("9363")
+                || desc.contains("9364")
+            {
+                out.push(DeviceListing {
+                    kind: "pluto",
+                    index: i as u32,
+                    serial: uri,
+                    description: desc,
+                });
+            }
+        }
+        if !list.is_null() {
+            (api.context_info_list_free)(list);
+        }
+        (api.scan_context_destroy)(sc);
+    }
+    Ok(out)
+}
+
+/// Raw libiio handles shared by RX thread, control and TX sink.
+struct Handles {
+    ctx: Ptr,
+    phy_rx: Ptr, // ad9361-phy voltage0 input
+    phy_tx: Ptr, // ad9361-phy voltage0 output
+    rx_lo: Ptr,  // altvoltage0
+    tx_lo: Ptr,  // altvoltage1
+    rxdev: Ptr,
+    txdev: Ptr,
+    rx_i: Ptr,
+    rx_q: Ptr,
+    tx_i: Ptr,
+    tx_q: Ptr,
+}
+
+struct State {
+    center: f64,
+    tx_center: f64,
+    rate: f64,
+    values: Vec<(String, ParamValue)>,
+}
+
+struct Shared {
+    h: Handles,
+    state: Mutex<State>,
+    stats: Arc<CaptureStats>,
+    closed: AtomicBool,
+}
+
+// SAFETY: libiio handles are used under the state mutex (attributes) or by a single owner
+// (RX buffer in the RX thread, TX buffer in the TX sink).
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+
+fn check(what: &str, rc: c_int) -> Result<()> {
+    if rc < 0 {
+        Err(DeviceError::Driver(format!("pluto {what}: {}", errstr(rc))))
+    } else {
+        Ok(())
+    }
+}
+
+impl Shared {
+    fn write_ll(&self, chn: Ptr, attr: &str, v: i64) -> Result<()> {
+        let api = api()?;
+        check(attr, unsafe {
+            (api.channel_attr_write_longlong)(chn, cs(attr).as_ptr(), v)
+        })
+    }
+
+    fn write_str(&self, chn: Ptr, attr: &str, v: &str) -> Result<()> {
+        let api = api()?;
+        let rc = unsafe { (api.channel_attr_write)(chn, cs(attr).as_ptr(), cs(v).as_ptr()) };
+        check(attr, rc as c_int)
+    }
+
+    fn write_f(&self, chn: Ptr, attr: &str, v: f64) -> Result<()> {
+        let api = api()?;
+        check(attr, unsafe {
+            (api.channel_attr_write_double)(chn, cs(attr).as_ptr(), v)
+        })
+    }
+}
+
+fn descs() -> Vec<ParamDesc> {
+    let manual = Some(("gain_mode", "manual"));
+    vec![
+        ParamDesc {
+            id: "gain_mode",
+            label: "RX gain mode",
+            group: "Gain",
+            kind: ParamKind::Choice(vec![
+                "manual".into(),
+                "slow_attack".into(),
+                "fast_attack".into(),
+                "hybrid".into(),
+            ]),
+            unit: "",
+            tooltip: "AD936x AGC mode; manual is best for packet",
+            default: ParamValue::Text("manual".into()),
+            visible_when: None,
+        },
+        ParamDesc {
+            id: "rx_gain",
+            label: "RX gain",
+            group: "Gain",
+            kind: ParamKind::Float {
+                min: -3.0,
+                max: 71.0,
+                values: None,
+            },
+            unit: "dB",
+            tooltip: "Manual RX gain",
+            default: ParamValue::Float(50.0),
+            visible_when: manual,
+        },
+        ParamDesc {
+            id: "rf_bandwidth",
+            label: "RF bandwidth",
+            group: "Tuning",
+            kind: ParamKind::Float {
+                min: 200_000.0,
+                max: 56_000_000.0,
+                values: None,
+            },
+            unit: "Hz",
+            tooltip: "Analog filter bandwidth (RX and TX)",
+            default: ParamValue::Float(2_000_000.0),
+            visible_when: None,
+        },
+        ParamDesc {
+            id: "tx_attenuation",
+            label: "TX attenuation",
+            group: "Transmit",
+            kind: ParamKind::Float {
+                min: 0.0,
+                max: 89.75,
+                values: None,
+            },
+            unit: "dB",
+            tooltip: "0 dB = full power (≈ +7 dBm on a Pluto). Start high and reduce",
+            default: ParamValue::Float(30.0),
+            visible_when: None,
+        },
+    ]
+}
+
+struct Control(Arc<Shared>);
+
+impl DeviceControl for Control {
+    fn params(&self) -> Vec<ParamDesc> {
+        descs()
+    }
+
+    fn get_param(&self, id: &str) -> Option<ParamValue> {
+        let st = self.0.state.lock().unwrap();
+        st.values
+            .iter()
+            .find(|(k, _)| k == id)
+            .map(|(_, v)| v.clone())
+            .or_else(|| descs().into_iter().find(|d| d.id == id).map(|d| d.default))
+    }
+
+    fn set_param(&self, id: &str, value: &ParamValue) -> Result<()> {
+        let d = descs()
+            .into_iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| DeviceError::Config(format!("unknown pluto parameter '{id}'")))?;
+        let v = d.coerce(value).map_err(DeviceError::Config)?;
+        let mut st = self.0.state.lock().unwrap();
+        if self.0.closed.load(Ordering::Relaxed) {
+            return Err(DeviceError::Driver("device closed".into()));
+        }
+        let h = &self.0.h;
+        match id {
+            "gain_mode" => self.0.write_str(
+                h.phy_rx,
+                "gain_control_mode",
+                v.as_text().unwrap_or("manual"),
+            )?,
+            "rx_gain" => self
+                .0
+                .write_f(h.phy_rx, "hardwaregain", v.as_f64().unwrap_or(50.0))?,
+            "rf_bandwidth" => {
+                let bw = v.as_f64().unwrap_or(2e6) as i64;
+                self.0.write_ll(h.phy_rx, "rf_bandwidth", bw)?;
+                self.0.write_ll(h.phy_tx, "rf_bandwidth", bw)?;
+            }
+            // Driver convention: TX hardwaregain is negative attenuation.
+            "tx_attenuation" => {
+                self.0
+                    .write_f(h.phy_tx, "hardwaregain", -v.as_f64().unwrap_or(30.0))?
+            }
+            _ => unreachable!(),
+        }
+        st.values.retain(|(k, _)| k != id);
+        st.values.push((id.to_string(), v));
+        Ok(())
+    }
+
+    fn center_freq(&self) -> f64 {
+        self.0.state.lock().unwrap().center
+    }
+
+    fn set_center_freq(&self, hz: f64) -> Result<f64> {
+        if !(70e6..=6e9).contains(&hz) {
+            return Err(DeviceError::Config(format!(
+                "Pluto tunes 70 MHz – 6 GHz (AD9364 range), not {hz} Hz"
+            )));
+        }
+        let mut st = self.0.state.lock().unwrap();
+        self.0
+            .write_ll(self.0.h.rx_lo, "frequency", hz.round() as i64)?;
+        st.center = hz.round();
+        Ok(st.center)
+    }
+
+    fn sample_rate(&self) -> f64 {
+        self.0.state.lock().unwrap().rate
+    }
+
+    fn sample_rates(&self) -> Vec<f64> {
+        SAMPLE_RATES.to_vec()
+    }
+
+    fn dropped_samples(&self) -> u64 {
+        self.0.stats.dropped.load(Ordering::Relaxed)
+    }
+}
+
+struct RxDriver {
+    /// Keeps the IIO context alive while the RX thread runs.
+    #[allow(dead_code)]
+    shared: Arc<Shared>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for RxDriver {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        // TX sink may still hold a reference; the context is destroyed when the last owner
+        // drops (see Shared::drop).
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        if let Ok(api) = api() {
+            self.closed.store(true, Ordering::Relaxed);
+            unsafe {
+                // Make sure the transmitter is silent before releasing the device.
+                let _ =
+                    (api.channel_attr_write_longlong)(self.h.tx_lo, cs("powerdown").as_ptr(), 1);
+                (api.context_destroy)(self.h.ctx);
+            }
+        }
+    }
+}
+
+/// Pluto TX sink: IQ at the shared AD936x sample rate.
+pub struct PlutoTx {
+    shared: Arc<Shared>,
+    buf: Ptr,
+    block: usize,
+    fill: usize,
+}
+
+unsafe impl Send for PlutoTx {}
+
+impl PlutoTx {
+    fn push_block(&mut self) -> Result<()> {
+        let api = api()?;
+        if self.buf.is_null() {
+            return Ok(());
+        }
+        // Zero the unused tail of a partial block.
+        unsafe {
+            let start = (api.buffer_start)(self.buf) as *mut i16;
+            for k in self.fill..self.block {
+                *start.add(2 * k) = 0;
+                *start.add(2 * k + 1) = 0;
+            }
+            let rc = (api.buffer_push)(self.buf);
+            if rc < 0 {
+                return Err(DeviceError::Driver(format!(
+                    "pluto TX push: {}",
+                    errstr(rc as c_int)
+                )));
+            }
+        }
+        self.fill = 0;
+        Ok(())
+    }
+}
+
+impl TxSink for PlutoTx {
+    fn kind(&self) -> TxKind {
+        TxKind::Iq
+    }
+
+    fn sample_rate(&self) -> f64 {
+        self.shared.state.lock().unwrap().rate
+    }
+
+    // The TX sink's centre is the TX LO (`tx_center`), not the RX centre.
+    #[allow(clippy::misnamed_getters)]
+    fn center(&self) -> f64 {
+        self.shared.state.lock().unwrap().tx_center
+    }
+
+    fn tune(&mut self, hz: f64) -> Result<f64> {
+        let lo = (hz - TX_IF).round();
+        if !(70e6..=6e9).contains(&lo) {
+            return Err(DeviceError::Config(format!(
+                "TX frequency {hz} Hz out of range"
+            )));
+        }
+        let mut st = self.shared.state.lock().unwrap();
+        if (st.tx_center - lo).abs() >= 1.0 {
+            self.shared
+                .write_ll(self.shared.h.tx_lo, "frequency", lo as i64)?;
+            st.tx_center = lo;
+        }
+        Ok(st.tx_center)
+    }
+
+    fn key_up(&mut self) -> Result<()> {
+        let api = api()?;
+        if self.buf.is_null() {
+            let b = unsafe { (api.device_create_buffer)(self.shared.h.txdev, self.block, false) };
+            if b.is_null() {
+                return Err(DeviceError::Driver("pluto: cannot create TX buffer".into()));
+            }
+            self.buf = b;
+        }
+        self.fill = 0;
+        self.shared.write_ll(self.shared.h.tx_lo, "powerdown", 0)
+    }
+
+    fn write_iq(&mut self, iq: &[C32]) -> Result<()> {
+        let api = api()?;
+        for x in iq {
+            unsafe {
+                let start = (api.buffer_start)(self.buf) as *mut i16;
+                // 12-bit DAC, MSB-aligned.
+                *start.add(2 * self.fill) = ((x.re.clamp(-1.0, 1.0) * 2047.0) as i16) << 4;
+                *start.add(2 * self.fill + 1) = ((x.im.clamp(-1.0, 1.0) * 2047.0) as i16) << 4;
+            }
+            self.fill += 1;
+            if self.fill == self.block {
+                self.push_block()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_audio(&mut self, _audio: &[f32]) -> Result<()> {
+        Err(DeviceError::Config("Pluto takes IQ, not audio".into()))
+    }
+
+    fn key_down(&mut self) -> Result<()> {
+        if self.fill > 0 {
+            self.push_block()?;
+        }
+        // Two blocks of silence so the last samples leave the DAC before the LO goes down.
+        for _ in 0..2 {
+            self.push_block()?;
+        }
+        self.shared.write_ll(self.shared.h.tx_lo, "powerdown", 1)
+    }
+}
+
+impl Drop for PlutoTx {
+    fn drop(&mut self) {
+        if let Ok(api) = api() {
+            if !self.buf.is_null() {
+                unsafe { (api.buffer_destroy)(self.buf) };
+            }
+            let _ = self.shared.write_ll(self.shared.h.tx_lo, "powerdown", 1);
+        }
+    }
+}
+
+pub fn open(opts: &LiveOptions) -> Result<OpenedDevice> {
+    let api = api()?;
+    let uri = opts
+        .serial
+        .clone()
+        .unwrap_or_else(|| DEFAULT_URI.to_string());
+    let ctx = unsafe { (api.create_context_from_uri)(cs(&uri).as_ptr()) };
+    if ctx.is_null() {
+        return Err(DeviceError::NotFound(format!(
+            "no Pluto at '{uri}' (try ip:192.168.2.1 or usb:…)"
+        )));
+    }
+    unsafe { (api.context_set_timeout)(ctx, 3000) };
+    let find_dev = |name: &str| unsafe { (api.context_find_device)(ctx, cs(name).as_ptr()) };
+    let chan = |dev: Ptr, name: &str, out: bool| unsafe {
+        (api.device_find_channel)(dev, cs(name).as_ptr(), out)
+    };
+    let phy = find_dev("ad9361-phy");
+    let rxdev = find_dev("cf-ad9361-lpc");
+    let txdev = find_dev("cf-ad9361-dds-core-lpc");
+    if phy.is_null() || rxdev.is_null() || txdev.is_null() {
+        unsafe { (api.context_destroy)(ctx) };
+        return Err(DeviceError::Driver(format!(
+            "'{uri}' is not an AD936x/Pluto device"
+        )));
+    }
+    let h = Handles {
+        ctx,
+        phy_rx: chan(phy, "voltage0", false),
+        phy_tx: chan(phy, "voltage0", true),
+        rx_lo: chan(phy, "altvoltage0", true),
+        tx_lo: chan(phy, "altvoltage1", true),
+        rxdev,
+        txdev,
+        rx_i: chan(rxdev, "voltage0", false),
+        rx_q: chan(rxdev, "voltage1", false),
+        tx_i: chan(txdev, "voltage0", true),
+        tx_q: chan(txdev, "voltage1", true),
+    };
+    if [
+        h.phy_rx, h.phy_tx, h.rx_lo, h.tx_lo, h.rx_i, h.rx_q, h.tx_i, h.tx_q,
+    ]
+    .iter()
+    .any(|p| p.is_null())
+    {
+        unsafe { (api.context_destroy)(ctx) };
+        return Err(DeviceError::Driver(
+            "Pluto: expected IIO channels missing".into(),
+        ));
+    }
+    let rate = opts.sample_rate.unwrap_or(DEFAULT_RATE);
+    let (sink, cons, stats) = capture_ring(rate);
+    let shared = Arc::new(Shared {
+        h,
+        state: Mutex::new(State {
+            center: 0.0,
+            tx_center: 0.0,
+            rate,
+            values: Vec::new(),
+        }),
+        stats: stats.clone(),
+        closed: AtomicBool::new(false),
+    });
+    let ctl = Control(shared.clone());
+    // Sample rate (shared by RX and TX), LOs, defaults, then the profile's parameters.
+    shared.write_ll(shared.h.phy_rx, "sampling_frequency", rate as i64)?;
+    shared.write_ll(shared.h.tx_lo, "powerdown", 1)?;
+    ctl.set_center_freq(opts.center_freq)?;
+    {
+        let mut st = shared.state.lock().unwrap();
+        st.tx_center = opts.center_freq;
+    }
+    let mut params: Vec<(String, ParamValue)> = descs()
+        .into_iter()
+        .map(|d| (d.id.to_string(), d.default))
+        .collect();
+    params.extend(opts.params.iter().cloned());
+    apply_params(&ctl, &params)?;
+
+    unsafe {
+        (api.channel_enable)(shared.h.rx_i);
+        (api.channel_enable)(shared.h.rx_q);
+        (api.channel_enable)(shared.h.tx_i);
+        (api.channel_enable)(shared.h.tx_q);
+    }
+    // RX thread: refill → convert → ring.
+    let block = ((rate / 100.0) as usize).clamp(4096, 262_144);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (sh, st2, stp) = (shared.clone(), stats.clone(), stop.clone());
+    let thread = std::thread::Builder::new()
+        .name("pluto-rx".into())
+        .spawn(move || {
+            let mut sink = sink;
+            let buf = unsafe { (api.device_create_buffer)(sh.h.rxdev, block, false) };
+            if buf.is_null() {
+                tracing::error!("pluto: cannot create RX buffer");
+                st2.stopped.store(true, Ordering::Relaxed);
+                return;
+            }
+            while !stp.load(Ordering::Relaxed) {
+                let n = unsafe { (api.buffer_refill)(buf) };
+                if n < 0 {
+                    tracing::error!("pluto RX refill: {}", errstr(n as c_int));
+                    break;
+                }
+                unsafe {
+                    let start = (api.buffer_start)(buf) as *const i16;
+                    let end = (api.buffer_end)(buf) as *const i16;
+                    let count = (end.offset_from(start) as usize) / 2;
+                    let s = std::slice::from_raw_parts(start, count * 2);
+                    sink.push_with(count, |i| {
+                        C32::new(s[2 * i] as f32 / 2048.0, s[2 * i + 1] as f32 / 2048.0)
+                    });
+                }
+            }
+            unsafe { (api.buffer_destroy)(buf) };
+            st2.stopped.store(true, Ordering::Relaxed);
+        })
+        .map_err(|e| DeviceError::Driver(e.to_string()))?;
+
+    let tx = PlutoTx {
+        shared: shared.clone(),
+        buf: std::ptr::null_mut(),
+        block: 16_384,
+        fill: 0,
+    };
+    tracing::info!(%uri, rate, center = opts.center_freq, "Pluto streaming (RX), TX ready (LO powered down)");
+    let control: Arc<dyn DeviceControl> = Arc::new(Control(shared.clone()));
+    let driver = RxDriver {
+        shared,
+        stop,
+        thread: Some(thread),
+    };
+    Ok(OpenedDevice {
+        source: Box::new(RingSource::new(
+            cons,
+            rate,
+            opts.center_freq,
+            stats,
+            Box::new(driver),
+        )),
+        control,
+        tx: Some(Box::new(tx)),
+    })
+}

@@ -6,6 +6,7 @@ mod dynlib;
 pub mod file;
 pub mod live;
 pub mod params;
+pub mod pluto;
 pub mod rtlsdr;
 pub mod tx;
 
@@ -92,14 +93,18 @@ pub trait SampleSource: Send {
 }
 
 /// Live device backends known to this build.
-pub const LIVE_KINDS: &[&str] = &["rtlsdr", "airspy"];
+pub const LIVE_KINDS: &[&str] = &["rtlsdr", "airspy", "pluto"];
 
 /// Enumerate attached devices of every backend. Backends whose library is missing are
 /// reported in the second list instead of failing the whole call.
 pub fn list_devices() -> (Vec<DeviceListing>, Vec<String>) {
     let mut found = Vec::new();
     let mut problems = Vec::new();
-    for (kind, r) in [("rtlsdr", rtlsdr::list()), ("airspy", airspy::list())] {
+    for (kind, r) in [
+        ("rtlsdr", rtlsdr::list()),
+        ("airspy", airspy::list()),
+        ("pluto", pluto::list()),
+    ] {
         match r {
             Ok(v) => found.extend(v),
             Err(e) => problems.push(format!("{kind}: {e}")),
@@ -113,6 +118,7 @@ pub fn open_live(kind: &str, opts: &LiveOptions) -> Result<OpenedDevice> {
     match kind {
         "rtlsdr" => rtlsdr::open(opts),
         "airspy" => airspy::open(opts),
+        "pluto" => pluto::open(opts),
         other => Err(DeviceError::Config(format!(
             "unknown live device kind '{other}'"
         ))),

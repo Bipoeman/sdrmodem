@@ -85,7 +85,8 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 
 ### P3 — Transmit + Gpredict control
 
-- [ ] Pluto clone backend (libiio): RX + TX, full duplex, TX attenuation, up to S-band
+- [x] Pluto clone backend (libiio, loaded at runtime): RX + TX, full duplex, TX attenuation, RX gain/AGC, RF bandwidth, 70 MHz–6 GHz, TX LO powered down when idle, TX LO follows channel TX frequency (100 kHz IF) — *untested on hardware*
+- [ ] Pluto: sample-rate change while running (currently needs a restart on TX-capable devices)
 - [x] Modulators for all P0–P2 modes (AFSK incl. HF USB, G3RUH FSK, GFSK/GMSK, SX127x) → audio or FM/SSB IQ
 - [x] Framers: AX.25/HDLC (TXDELAY flags, TXTAIL), FX.25 TX, IL2P TX, SX127x — Dire Wolf decodes 80/80 (`--test interop`)
 - [x] Independent RX and TX mode/baud per channel (`[device.channel.tx] mode`)
@@ -106,8 +107,10 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
   - [x] TX frequency changes deferred to frame boundary; allowed-range checks enforced
   - [x] "Tracked by rigctld" badge in GUI
 - [x] TX-to-file sink (`tx_file`: .wav audio or .cf32 IQ) — KISS → TX → WAV → Dire Wolf end-to-end test
-- [ ] Interop tests: sdrmodem TX ⇄ Dire Wolf / SoundModem / hardware TNC; Gpredict + `rigctl` client
+- [x] Interop: sdrmodem TX → Dire Wolf decodes 80/80 (AFSK 1200/300, G3RUH 4800/9600, FX.25, IL2P)
+- [ ] Interop with SoundModem / a hardware TNC; Gpredict + Hamlib `rigctl` against the rigctld server
 - **Done when:** a Pluto-clone transmission is decoded by Dire Wolf, and Gpredict tunes RX/TX during a pass.
+  Status: implemented and verified without RF (TX file → Dire Wolf; scripted rigctld client). **Pending your hardware:** Pluto on-air test, Gpredict pass.
 
 ### P4 — PSK
 

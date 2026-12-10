@@ -179,6 +179,8 @@ pub struct LiveOptions {
 pub struct OpenedDevice {
     pub source: Box<dyn SampleSource>,
     pub control: Arc<dyn DeviceControl>,
+    /// Transmitter, for TX-capable devices (Pluto).
+    pub tx: Option<Box<dyn crate::tx::TxSink>>,
 }
 
 /// Apply profile parameters, validating against the backend's descriptions.

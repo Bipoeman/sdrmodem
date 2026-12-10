@@ -149,11 +149,16 @@ fn live_kind(k: DeviceKind) -> Option<&'static str> {
     match k {
         DeviceKind::Rtlsdr => Some("rtlsdr"),
         DeviceKind::Airspy => Some("airspy"),
+        DeviceKind::Pluto => Some("pluto"),
         _ => None,
     }
 }
 
-type Opened = (Box<dyn SampleSource>, Option<Arc<dyn DeviceControl>>);
+type Opened = (
+    Box<dyn SampleSource>,
+    Option<Arc<dyn DeviceControl>>,
+    Option<Box<dyn device::tx::TxSink>>,
+);
 
 fn open_source(dev: &DeviceConfig) -> Result<Opened> {
     match dev.kind {
@@ -175,9 +180,9 @@ fn open_source(dev: &DeviceConfig) -> Result<Opened> {
             };
             let src = FileSource::open(input, &opts)
                 .with_context(|| format!("opening {}", input.display()))?;
-            Ok((Box::new(src), None))
+            Ok((Box::new(src), None, None))
         }
-        DeviceKind::Pluto => bail!("Pluto support arrives in phase P3"),
+
         k => {
             let kind = live_kind(k).unwrap();
             let mut params = Vec::new();
@@ -194,7 +199,7 @@ fn open_source(dev: &DeviceConfig) -> Result<Opened> {
                 params,
             };
             let opened = device::open_live(kind, &opts)?;
-            Ok((opened.source, Some(opened.control)))
+            Ok((opened.source, Some(opened.control), opened.tx))
         }
     }
 }
@@ -203,7 +208,7 @@ impl DeviceRunner {
     /// Open the source and bind all KISS ports (fails early on conflicts), without processing.
     pub fn new(dev: &DeviceConfig) -> Result<Self> {
         let name = dev.name.clone().unwrap_or_else(|| "dev".into());
-        let (source, control) = open_source(dev)?;
+        let (source, control, dev_tx) = open_source(dev)?;
         let info = source.info();
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let mut r = Self {
@@ -242,6 +247,11 @@ impl DeviceRunner {
             r.tx_req = Some(tx);
             r.tx_pending = Some((Box::new(sink), rx));
             tracing::info!(device = %name, file = %path.display(), rate, "TX goes to file (no RF)");
+        } else if let Some(sink) = dev_tx {
+            let (tx, rx) = mpsc::channel();
+            r.tx_req = Some(tx);
+            r.tx_pending = Some((sink, rx));
+            tracing::info!(device = %name, armed = dev.tx_armed, "device can transmit");
         }
         let chans: Vec<ChannelConfig> =
             dev.channels.iter().filter(|c| c.enabled).cloned().collect();
@@ -557,6 +567,8 @@ impl DeviceRunner {
             EngineCmd::SetSampleRate(rate) => {
                 if self.control.is_none() {
                     err("sample rate can only be changed on live devices".into());
+                } else if self.tx_worker.is_some() && self.cfg.tx_file.is_none() {
+                    err("stop and restart the device to change the sample rate of a TX-capable device".into());
                 } else if let Err(e) = self.reopen_with_rate(rate) {
                     err(format!("sample rate change failed: {e:#}"));
                 }
@@ -656,13 +668,13 @@ impl DeviceRunner {
         let placeholder: Box<dyn SampleSource> = Box::new(NullSource(self.info.clone()));
         drop(std::mem::replace(&mut self.source, placeholder));
         self.control = None;
-        let (source, control) = match open_source(&cfg) {
+        let (source, control, _tx) = match open_source(&cfg) {
             Ok(x) => x,
             Err(e) => {
                 // Try to get back to the previous rate.
                 let mut old = cfg.clone();
                 old.sample_rate = Some(self.info.sample_rate);
-                let (s, c) = open_source(&old)
+                let (s, c, _) = open_source(&old)
                     .context("could not reopen the device at the previous rate")?;
                 self.source = s;
                 self.control = c;
