@@ -213,6 +213,15 @@ pub struct ChannelConfig {
     /// Maximum AFC pull from the configured frequency, Hz.
     #[serde(default = "default_afc_range")]
     pub afc_range: f64,
+    /// Transmit frequency (Hz); defaults to the RX frequency (simplex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_freq: Option<f64>,
+    /// rigctld-compatible server port for this channel (Gpredict Doppler control). Off if unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigctl_port: Option<u16>,
+    /// Bind address for the rigctld server (default 127.0.0.1; the protocol has no auth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigctl_bind: Option<IpAddr>,
 }
 
 fn default_afc_range() -> f64 {
@@ -343,6 +352,9 @@ impl ChannelConfig {
             gmsk: (mode == Mode::Gmsk).then(GmskConfig::default),
             afc: false,
             afc_range: default_afc_range(),
+            tx_freq: None,
+            rigctl_port: None,
+            rigctl_bind: None,
         }
     }
 

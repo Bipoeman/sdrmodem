@@ -16,6 +16,7 @@ modem.workspace = true
 framing.workspace = true
 device.workspace = true
 kiss.workspace = true
+rigctl.workspace = true
 config.workspace = true
 num-complex.workspace = true
 anyhow.workspace = true

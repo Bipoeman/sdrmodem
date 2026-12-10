@@ -27,6 +27,11 @@ const FILE_BLOCK: usize = 16_384;
 
 struct ChannelSlot {
     cfg: ChannelConfig,
+    tx_freq: f64,
+    rig: Option<(
+        rigctl::RigServer,
+        std::sync::mpsc::Receiver<rigctl::RigEvent>,
+    )>,
     /// AFC correction added to `freq` (Hz).
     afc_shift: f64,
     /// Absolute channel frequency (IQ sources); `center + offset` when only an offset is set.
@@ -284,8 +289,24 @@ impl DeviceRunner {
         tracing::info!(device = %self.name, channel = %cname, mode = ?c.mode, kiss = %kiss.local_addr(),
             audio_rate = rx.audio_rate(), "channel ready");
         let in_band = self.in_band(freq);
+        let tx_freq = c.tx_freq.unwrap_or(freq);
+        let rig = match c.rigctl_port {
+            Some(port) => {
+                let addr = SocketAddr::new(
+                    c.rigctl_bind.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                    port,
+                );
+                let r = rigctl::RigServer::bind(addr, &cname, freq, tx_freq)
+                    .with_context(|| format!("binding rigctl port {addr} for '{cname}'"))?;
+                tracing::info!(channel = %cname, rigctl = %r.0.local_addr(), "rigctld server ready");
+                Some(r)
+            }
+            None => None,
+        };
         self.channels.push(ChannelSlot {
             cfg: c,
+            tx_freq,
+            rig,
             afc_shift: 0.0,
             freq,
             rx,
@@ -429,6 +450,8 @@ impl DeviceRunner {
                     freq_offset: c.rx.freq_offset(),
                     afc_shift: c.afc_shift,
                     decode: c.rx.stats(),
+                    tx_freq: c.tx_freq,
+                    rigctl: c.rig.as_ref().map(|(r, _)| (r.local_addr(), r.clients())),
                 })
                 .collect(),
         };
@@ -492,14 +515,20 @@ impl DeviceRunner {
                 let center = self.center();
                 let rate = self.info.sample_rate;
                 if let Some(c) = self.channels.get_mut(channel) {
+                    if c.cfg.tx_freq.is_none() {
+                        c.tx_freq = freq; // simplex follows RX
+                    }
                     c.freq = freq;
                     c.afc_shift = 0.0;
+                    if let Some((r, _)) = &c.rig {
+                        r.update(freq, c.tx_freq);
+                    }
                     c.rx.set_offset(freq - center);
                     c.in_band = (freq - center).abs() < rate / 2.0;
                 }
             }
             EngineCmd::AddChannel(c) => {
-                if let Err(e) = self.add_channel(c) {
+                if let Err(e) = self.add_channel(*c) {
                     err(format!("add channel: {e:#}"));
                 }
             }
@@ -651,6 +680,7 @@ impl DeviceRunner {
                 self.process_block(&buf, &mut frames, &events);
                 self.afc_step();
                 self.scope_step();
+                self.rig_step(&events);
             }
 
             if self.taps.spectrum_enabled.load(Ordering::Relaxed) && n > 0 {
@@ -719,6 +749,49 @@ impl DeviceRunner {
                 seconds = format!("{secs:.1}"), "channel finished");
         }
         Ok(stats)
+    }
+
+    /// Apply frequency changes from rigctld clients (Gpredict Doppler control).
+    fn rig_step(&mut self, events: &Option<Sender<EngineEvent>>) {
+        let mut retune: Option<f64> = None;
+        let center = self.center();
+        let rate = self.info.sample_rate;
+        for c in &mut self.channels {
+            let Some((_, rx)) = &c.rig else { continue };
+            let mut new_rx = None;
+            while let Ok(ev) = rx.try_recv() {
+                match ev {
+                    rigctl::RigEvent::SetRx(f) => new_rx = Some(f),
+                    rigctl::RigEvent::SetTx(f) => {
+                        // TX applies it at the next frame boundary (P3 TX path).
+                        c.tx_freq = f;
+                    }
+                }
+            }
+            if let Some(f) = new_rx {
+                c.freq = f;
+                c.afc_shift = 0.0;
+                let inside = (f - center).abs() < rate / 2.0 - channel_halfwidth(&c.cfg);
+                if inside || self.control.is_none() {
+                    c.rx.set_offset(f - center);
+                    c.in_band = (f - center).abs() < rate / 2.0;
+                } else {
+                    retune = Some(f);
+                }
+            }
+        }
+        if let Some(f) = retune {
+            // Channel left the captured band: retune the SDR (keeps the DC spike off the channel).
+            let new_center = f + config::CENTER_OFFSET_HZ.min(rate / 4.0);
+            let name = self.name.clone();
+            if let Some(ev) = events {
+                let _ = ev.send(EngineEvent::Info {
+                    device: name,
+                    message: format!("rigctl: retuning SDR to {:.4} MHz", new_center / 1e6),
+                });
+            }
+            self.handle(EngineCmd::SetCenterFreq(new_center), events);
+        }
     }
 
     /// Publish the newest eye-diagram points (keep the last few thousand).
@@ -1032,6 +1105,37 @@ mod tests {
         let st = taps.status.lock().unwrap();
         let shift = st.channels[0].afc_shift;
         assert!((shift - 2_500.0).abs() < 400.0, "AFC shift {shift}");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn rigctl_client_moves_channel() {
+        use std::io::{Read, Write};
+        let path = std::env::temp_dir().join(format!("sdrmodem-rig-{}.cf32", std::process::id()));
+        write_cf32(&path, &fm_afsk_iq(40_000.0, 4));
+        let mut dev = DeviceConfig::new(DeviceKind::File);
+        dev.input = Some(path.clone());
+        dev.sample_rate = Some(240_000.0);
+        dev.center_freq = Some(145_000_000.0);
+        let mut ch = ChannelConfig::new(Mode::Afsk1200);
+        ch.freq = Some(145_010_000.0); // wrong: signal is at +40 kHz
+        ch.rigctl_port = Some(0); // ephemeral
+        dev.channels.push(ch);
+        let runner = DeviceRunner::new(&dev).unwrap();
+        let addr = runner.channels[0].rig.as_ref().unwrap().0.local_addr();
+        let mut c = std::net::TcpStream::connect(addr).unwrap();
+        c.write_all(b"F 145040000\n").unwrap();
+        let mut buf = [0u8; 16];
+        let n = c.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"RPRT 0\n");
+        let taps = runner.taps();
+        let stats = runner
+            .spawn(Arc::new(AtomicBool::new(false)), None)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(stats.channels[0].1, 4);
+        assert_eq!(taps.status.lock().unwrap().channels[0].freq, 145_040_000.0);
         std::fs::remove_file(path).ok();
     }
 }

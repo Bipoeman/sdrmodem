@@ -514,6 +514,16 @@ impl Tab {
                             ui.horizontal(|ui| {
                                 ui.label(format!("KISS :{}", s.kiss.port()))
                                     .on_hover_text(format!("{} · {} client(s)", s.kiss, s.clients));
+                                if let Some((addr, n)) = s.rigctl {
+                                    let (txt, col) = if n > 0 {
+                                        ("tracked by rigctld", Color32::from_rgb(120, 220, 120))
+                                    } else {
+                                        ("rigctld", Color32::GRAY)
+                                    };
+                                    ui.colored_label(col, txt).on_hover_text(format!(
+                                        "{addr} · {n} client(s). Point Gpredict's radio at this host:port"
+                                    ));
+                                }
                                 ui.label(
                                     RichText::new(format!("{} ok · {} bad", s.frames, s.bad_fcs))
                                         .weak(),
@@ -590,7 +600,7 @@ impl Tab {
                     ch.freq = base.map(|f| f + 25_000.0);
                 }
                 ch.name = Some(format!("ch{}", self.cfg.channels.len()));
-                self.send(EngineCmd::AddChannel(ch.clone()));
+                self.send(EngineCmd::AddChannel(Box::new(ch.clone())));
                 self.cfg.channels.push(ch);
                 self.selected = Some(self.cfg.channels.len() - 1);
             }
@@ -662,6 +672,21 @@ impl Tab {
                 .response
                 .on_hover_text("Change while stopped");
                 ui.end_row();
+            });
+            ui.add_enabled_ui(!running, |ui| {
+                let ch = &mut self.cfg.channels[i];
+                ui.horizontal(|ui| {
+                    let mut on = ch.rigctl_port.is_some();
+                    if ui.checkbox(&mut on, "rigctld")
+                        .on_hover_text("Gpredict / Hamlib frequency control for this channel (Doppler). Change while stopped")
+                        .changed()
+                    {
+                        ch.rigctl_port = on.then_some(4532 + i as u16);
+                    }
+                    if let Some(p) = &mut ch.rigctl_port {
+                        ui.add(egui::DragValue::new(p).range(1..=65535).prefix(":"));
+                    }
+                });
             });
             ui.add_enabled_ui(!running, |ui| {
                 let ch = &mut self.cfg.channels[i];

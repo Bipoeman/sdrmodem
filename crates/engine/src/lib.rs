@@ -32,7 +32,7 @@ pub enum EngineCmd {
         channel: usize,
         freq: f64,
     },
-    AddChannel(ChannelConfig),
+    AddChannel(Box<ChannelConfig>),
     RemoveChannel(usize),
     /// Copy one channel's demodulated audio into a ring buffer (None = off).
     SetAudioTap(Option<(usize, rtrb::Producer<f32>)>),
@@ -60,6 +60,10 @@ pub enum EngineEvent {
         tnc2: Option<String>,
     },
     Error {
+        device: String,
+        message: String,
+    },
+    Info {
         device: String,
         message: String,
     },
@@ -99,6 +103,9 @@ pub struct ChannelStatus {
     /// AFC correction currently applied (Hz).
     pub afc_shift: f64,
     pub decode: channel::DecodeStats,
+    pub tx_freq: f64,
+    /// rigctld server address and connected clients (Gpredict).
+    pub rigctl: Option<(SocketAddr, usize)>,
 }
 
 #[derive(Clone, Debug)]

@@ -189,6 +189,9 @@ impl SdrApp {
                 EngineEvent::Error { device, message } => {
                     self.notify(format!("{device}: {message}"), true)
                 }
+                EngineEvent::Info { device, message } => {
+                    self.notify(format!("{device}: {message}"), false)
+                }
                 EngineEvent::SourceFinished { device } => {
                     self.notify(format!("{device}: source finished"), false)
                 }

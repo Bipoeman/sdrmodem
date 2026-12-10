@@ -89,19 +89,20 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [ ] Modulators for all P0–P2 modes (AFSK, G3RUH FSK, GFSK/GMSK)
 - [ ] Framers: AX.25/HDLC (TXDELAY flags, TXTAIL), FX.25 TX, IL2P TX
 - [ ] Independent RX and TX mode/baud per channel
-- [ ] Per-channel TX frequency (may differ from RX)
+- [x] Per-channel TX frequency (`tx_freq`, CLI `--tx-freq`, rigctld `I`/VFO Sub) — stored; used by TX path
 - [ ] KISS TX path: frames from any client into the channel TX queue
 - [ ] Half-duplex channel access: DCD, PERSIST, SLOTTIME, TXDELAY, TXTAIL (config + KISS commands)
 - [ ] Full-duplex mode (satellite)
 - [ ] TX safety: per-tab arm (off by default), max-TX watchdog, allowed frequency ranges, always-visible TX indicator
 - [ ] RX/TX selector button: popup sub-selector, click = select, double-click = enable/disable TX, hover tooltips, RX/TX scopes side by side
-- [ ] rigctld-compatible server, one port per channel (default 4532+)
-  - [ ] `F`/`f` → RX frequency; `I`/`i` split + VFO Main/Sub ("Duplex TRX") → TX frequency
-  - [ ] Other commands (mode, PTT, `\dump_state`, `\chk_vfo`, …) answered, no effect
-  - [ ] Localhost bind by default; explicit opt-in for network bind
-  - [ ] Applied as digital shift; hardware retune only when channel leaves captured band
+- [x] rigctld-compatible server per channel (`rigctl_port`, CLI `--rigctl-port`, GUI toggle; GUI suggests 4532+)
+  - [x] `F`/`f` → RX frequency; `I`/`i` split + VFO Main/Sub ("Duplex TRX") → TX frequency
+  - [x] Other commands (mode, PTT, `\dump_state`, `\chk_vfo`, …) answered, no effect
+  - [ ] Verify `\dump_state` against Hamlib's `rigctl -m 2` (needs libhamlib-utils) and Gpredict
+  - [x] Localhost bind by default; explicit opt-in for network bind (`rigctl_bind`)
+  - [x] Applied as digital shift; hardware retune only when channel leaves captured band
   - [ ] TX frequency changes deferred to frame boundary; allowed-range checks enforced
-  - [ ] "Tracked by rigctld" badge in GUI
+  - [x] "Tracked by rigctld" badge in GUI
 - [ ] TX-to-file sink (for testing without RF)
 - [ ] Interop tests: sdrmodem TX ⇄ Dire Wolf / SoundModem / hardware TNC; Gpredict + `rigctl` client
 - **Done when:** a Pluto-clone transmission is decoded by Dire Wolf, and Gpredict tunes RX/TX during a pass.

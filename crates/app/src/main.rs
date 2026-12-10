@@ -91,6 +91,14 @@ struct Cli {
     #[arg(long = "gmsk", value_name = "KEY=VALUE")]
     gmsk: Vec<String>,
 
+    /// rigctld-compatible server port for the first channel (Gpredict Doppler control), e.g. 4532.
+    #[arg(long, value_name = "PORT")]
+    rigctl_port: Option<u16>,
+
+    /// Transmit frequency for the first channel (default: same as RX).
+    #[arg(long, value_name = "HZ", value_parser = parse_freq_arg)]
+    tx_freq: Option<f64>,
+
     /// Enable AFC (automatic frequency control) on the first channel.
     #[arg(long)]
     afc: bool,
@@ -261,6 +269,12 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
         }
         if cli.afc {
             ch.afc = true;
+        }
+        if let Some(p) = cli.rigctl_port {
+            ch.rigctl_port = Some(p);
+        }
+        if let Some(f) = cli.tx_freq {
+            ch.tx_freq = Some(f);
         }
         if let Some(p) = cli.kiss_port {
             ch.kiss_port = Some(p);

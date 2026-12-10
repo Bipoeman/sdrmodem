@@ -3193,6 +3193,7 @@ dependencies = [
  "sdrmodem-framing",
  "sdrmodem-kiss",
  "sdrmodem-modem",
+ "sdrmodem-rigctl",
  "toml",
  "tracing",
 ]
@@ -3237,6 +3238,9 @@ dependencies = [
 [[package]]
 name = "sdrmodem-rigctl"
 version = "0.1.0"
+dependencies = [
+ "tracing",
+]
 
 [[package]]
 name = "self_cell"
