@@ -7,6 +7,7 @@
 pub mod channel;
 pub mod runner;
 pub mod spectrum;
+pub mod tx;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,6 +44,8 @@ pub enum EngineCmd {
     },
     /// Collect eye-diagram points for one channel (None = off).
     SetScope(Option<usize>),
+    /// Arm / disarm transmit for this device.
+    SetTxArmed(bool),
     /// Reply with the device's current configuration (for saving profiles).
     GetConfig(Sender<DeviceConfig>),
     Stop,
@@ -104,6 +107,10 @@ pub struct ChannelStatus {
     pub afc_shift: f64,
     pub decode: channel::DecodeStats,
     pub tx_freq: f64,
+    pub tx_enabled: bool,
+    pub tx_active: bool,
+    pub tx_sent: u64,
+    pub tx_refused: u64,
     /// rigctld server address and connected clients (Gpredict).
     pub rigctl: Option<(SocketAddr, usize)>,
 }
@@ -126,6 +133,11 @@ pub struct DeviceStatus {
     pub params: Vec<(ParamDesc, ParamValue)>,
     pub sample_rates: Vec<f64>,
     pub channels: Vec<ChannelStatus>,
+    /// The device has a TX sink (Pluto, or `tx_file`).
+    pub can_tx: bool,
+    pub tx_armed: bool,
+    /// A transmission is in progress (always-visible TX indicator).
+    pub transmitting: bool,
 }
 
 impl Default for DeviceStatus {
@@ -145,6 +157,9 @@ impl Default for DeviceStatus {
             params: Vec::new(),
             sample_rates: Vec::new(),
             channels: Vec::new(),
+            can_tx: false,
+            tx_armed: false,
+            transmitting: false,
         }
     }
 }

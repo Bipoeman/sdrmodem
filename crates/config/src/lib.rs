@@ -155,6 +155,63 @@ impl std::str::FromStr for Mode {
     }
 }
 
+/// Link-layer framing used for transmission (reception always decodes all of them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TxFraming {
+    #[default]
+    Ax25,
+    Fx25,
+    Il2p,
+}
+
+/// Per-channel transmit settings (`[device.channel.tx]`). TX also requires the device to be
+/// armed and the TX frequency to lie inside `tx_ranges`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TxConfig {
+    /// Accept frames from KISS clients for transmission on this channel.
+    pub enabled: bool,
+    /// TX mode if different from the RX mode (e.g. listen 1200, send 9600).
+    pub mode: Option<Mode>,
+    pub framing: TxFraming,
+    /// FX.25 check bytes: 16, 32 or 64.
+    pub fx25_check: u8,
+    /// IL2P: 16 parity symbols per block (stronger FEC).
+    pub il2p_max_fec: bool,
+    /// Key-up delay sent as flags/preamble before data (KISS TXDELAY).
+    pub txdelay_ms: u32,
+    pub txtail_ms: u32,
+    /// p-persistence 0..255 (KISS PERSIST); 63 ≈ 25 %.
+    pub persist: u8,
+    pub slottime_ms: u32,
+    /// Transmit without waiting for a clear channel (satellite operation).
+    pub full_duplex: bool,
+    /// FM deviation in Hz (default per mode).
+    pub deviation: Option<f64>,
+    /// Watchdog: longest allowed single transmission.
+    pub max_tx_s: f64,
+}
+
+impl Default for TxConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: None,
+            framing: TxFraming::Ax25,
+            fx25_check: 16,
+            il2p_max_fec: true,
+            txdelay_ms: 300,
+            txtail_ms: 30,
+            persist: 63,
+            slottime_ms: 100,
+            full_duplex: false,
+            deviation: None,
+            max_tx_s: 10.0,
+        }
+    }
+}
+
 /// GMSK/GFSK settings (`mode = "gmsk"`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -222,6 +279,9 @@ pub struct ChannelConfig {
     /// Bind address for the rigctld server (default 127.0.0.1; the protocol has no auth).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rigctl_bind: Option<IpAddr>,
+    /// Transmit settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx: Option<TxConfig>,
 }
 
 fn default_afc_range() -> f64 {
@@ -355,6 +415,7 @@ impl ChannelConfig {
             tx_freq: None,
             rigctl_port: None,
             rigctl_bind: None,
+            tx: None,
         }
     }
 
@@ -396,6 +457,19 @@ pub struct DeviceConfig {
     /// Live devices: select by enumeration index (when no serial is given).
     #[serde(default)]
     pub index: Option<u32>,
+    /// Transmit arm for this device (tab). Off by default; nothing is transmitted unless set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tx_armed: bool,
+    /// Allowed transmit ranges in Hz, e.g. [[144.0e6, 146.0e6], [430.0e6, 440.0e6]].
+    /// Transmission outside these (or with none configured) is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tx_ranges: Vec<[f64; 2]>,
+    /// Send transmissions to a file instead of a radio: `.wav` = modulating audio (what an FM
+    /// radio's mic input would get), `.cf32` = IQ at `tx_sample_rate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_sample_rate: Option<f64>,
     /// Backend-specific settings (gains, bias-tee, ...). See `sdrmodem --list-devices -v`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, toml::Value>,
@@ -404,6 +478,13 @@ pub struct DeviceConfig {
 }
 
 impl DeviceConfig {
+    /// True if `hz` lies inside one of the allowed TX ranges.
+    pub fn tx_allowed(&self, hz: f64) -> bool {
+        self.tx_ranges
+            .iter()
+            .any(|r| hz >= r[0].min(r[1]) && hz <= r[0].max(r[1]))
+    }
+
     pub fn new(kind: DeviceKind) -> Self {
         Self {
             name: None,
@@ -416,6 +497,10 @@ impl DeviceConfig {
             center_freq: None,
             serial: None,
             index: None,
+            tx_armed: false,
+            tx_ranges: Vec::new(),
+            tx_file: None,
+            tx_sample_rate: None,
             params: BTreeMap::new(),
             channels: Vec::new(),
         }

@@ -20,6 +20,7 @@ use kiss::server::KissServer;
 
 use crate::channel::{channel_halfwidth, ChannelRx};
 use crate::spectrum::SpectrumAnalyzer;
+use crate::tx::{TxRequest, TxSetup, TxShared};
 use crate::{ChannelStatus, DeviceStatus, DeviceTaps, EngineCmd, EngineEvent};
 
 /// Samples per processing block for file sources.
@@ -27,6 +28,9 @@ const FILE_BLOCK: usize = 16_384;
 
 struct ChannelSlot {
     cfg: ChannelConfig,
+    /// Frames and parameter commands from KISS clients.
+    inbound: Receiver<kiss::server::Inbound>,
+    tx_shared: Arc<TxShared>,
     tx_freq: f64,
     rig: Option<(
         rigctl::RigServer,
@@ -56,6 +60,13 @@ pub struct DeviceRunner {
     spectrum_cfg: (usize, f64, f32),
     scope_channel: Option<usize>,
     scope_buf: Vec<[f32; 2]>,
+    /// TX: request channel to the worker, sink waiting to be handed over at `run`, worker.
+    tx_req: Option<Sender<TxRequest>>,
+    tx_pending: Option<(Box<dyn device::tx::TxSink>, Receiver<TxRequest>)>,
+    tx_worker: Option<JoinHandle<()>>,
+    tx_armed: bool,
+    transmitting: Arc<AtomicBool>,
+    warned_no_tx: bool,
     cmd_tx: Sender<EngineCmd>,
     cmd_rx: Receiver<EngineCmd>,
 }
@@ -208,9 +219,30 @@ impl DeviceRunner {
             spectrum_cfg: (2048, 25.0, 0.6),
             scope_channel: None,
             scope_buf: Vec::new(),
+            tx_req: None,
+            tx_pending: None,
+            tx_worker: None,
+            tx_armed: dev.tx_armed,
+            transmitting: Arc::new(AtomicBool::new(false)),
+            warned_no_tx: false,
             cmd_tx,
             cmd_rx,
         };
+        if let Some(path) = &dev.tx_file {
+            let rate =
+                dev.tx_sample_rate
+                    .unwrap_or(if path.extension().is_some_and(|e| e == "wav") {
+                        48_000.0
+                    } else {
+                        1_000_000.0
+                    });
+            let sink = device::tx::FileTxSink::create(path, rate, r.center())
+                .with_context(|| format!("creating TX file {}", path.display()))?;
+            let (tx, rx) = mpsc::channel();
+            r.tx_req = Some(tx);
+            r.tx_pending = Some((Box::new(sink), rx));
+            tracing::info!(device = %name, file = %path.display(), rate, "TX goes to file (no RF)");
+        }
         let chans: Vec<ChannelConfig> =
             dev.channels.iter().filter(|c| c.enabled).cloned().collect();
         for c in chans {
@@ -264,24 +296,23 @@ impl DeviceRunner {
         }
         let rx = self.build_rx(&c, freq);
         let bind = c.kiss_bind.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-        let kiss = match c.kiss_port {
+        let (kiss, inbound) = match c.kiss_port {
             Some(port) => {
                 let addr = SocketAddr::new(bind, port);
                 KissServer::bind(addr, &cname)
                     .with_context(|| format!("binding KISS port {addr} for '{cname}'"))?
-                    .0
             }
             None => {
                 // First free port from 8001.
                 let mut found = None;
                 for port in config::DEFAULT_KISS_PORT..config::DEFAULT_KISS_PORT + 200 {
-                    if let Ok((k, _)) = KissServer::bind(SocketAddr::new(bind, port), &cname) {
+                    if let Ok(k) = KissServer::bind(SocketAddr::new(bind, port), &cname) {
                         found = Some(k);
                         break;
                     }
                 }
                 let k = found.context("no free KISS port found")?;
-                c.kiss_port = Some(k.local_addr().port());
+                c.kiss_port = Some(k.0.local_addr().port());
                 k
             }
         };
@@ -303,7 +334,19 @@ impl DeviceRunner {
             }
             None => None,
         };
+        let tx_shared = Arc::new(TxShared::default());
+        tx_shared.set_freq(tx_freq);
+        if let Some(req) = &self.tx_req {
+            let mode = c.tx.as_ref().and_then(|t| t.mode).unwrap_or(c.mode);
+            let _ = req.send(TxRequest::AddChannel {
+                mode,
+                cfg: Box::new(c.clone()),
+                shared: tx_shared.clone(),
+            });
+        }
         self.channels.push(ChannelSlot {
+            inbound,
+            tx_shared,
             cfg: c,
             tx_freq,
             rig,
@@ -425,6 +468,9 @@ impl DeviceRunner {
                         .collect()
                 })
                 .unwrap_or_default(),
+            can_tx: self.tx_req.is_some() || self.tx_worker.is_some(),
+            tx_armed: self.tx_armed,
+            transmitting: self.transmitting.load(Ordering::Relaxed),
             sample_rates: self
                 .control
                 .as_ref()
@@ -451,6 +497,10 @@ impl DeviceRunner {
                     afc_shift: c.afc_shift,
                     decode: c.rx.stats(),
                     tx_freq: c.tx_freq,
+                    tx_enabled: c.cfg.tx.as_ref().is_some_and(|t| t.enabled),
+                    tx_active: c.tx_shared.active.load(Ordering::Relaxed),
+                    tx_sent: c.tx_shared.sent.load(Ordering::Relaxed),
+                    tx_refused: c.tx_shared.refused.load(Ordering::Relaxed),
                     rigctl: c.rig.as_ref().map(|(r, _)| (r.local_addr(), r.clients())),
                 })
                 .collect(),
@@ -537,6 +587,9 @@ impl DeviceRunner {
                     self.scope_channel = None;
                 }
                 if i < self.channels.len() {
+                    if let Some(req) = &self.tx_req {
+                        let _ = req.send(TxRequest::RemoveChannel(i));
+                    }
                     let c = self.channels.remove(i);
                     c.kiss.shutdown();
                 }
@@ -558,6 +611,18 @@ impl DeviceRunner {
             } => {
                 self.spectrum_cfg = (fft_size, fps, averaging);
                 self.spectrum = None; // rebuilt lazily
+            }
+            EngineCmd::SetTxArmed(on) => {
+                self.tx_armed = on;
+                match &self.tx_req {
+                    Some(req) => {
+                        let _ = req.send(TxRequest::Arm(on));
+                    }
+                    None if on => {
+                        err("this device cannot transmit (no TX sink: Pluto or tx_file)".into())
+                    }
+                    None => {}
+                }
             }
             EngineCmd::SetScope(ch) => {
                 for c in &mut self.channels {
@@ -629,6 +694,20 @@ impl DeviceRunner {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+        if let Some((sink, rx)) = self.tx_pending.take() {
+            let setup = TxSetup {
+                device: self.name.clone(),
+                sink,
+                armed: self.tx_armed,
+                ranges: self.cfg.tx_ranges.clone(),
+                events: events.clone(),
+                transmitting: self.transmitting.clone(),
+            };
+            match crate::tx::spawn_worker(setup, rx) {
+                Ok(h) => self.tx_worker = Some(h),
+                Err(e) => tracing::error!("TX worker: {e}"),
+            }
+        }
         let mut buf = SampleBuf::for_kind(self.info.kind);
         let mut frames: Vec<Frame> = Vec::new();
         let mut start = Instant::now();
@@ -681,6 +760,7 @@ impl DeviceRunner {
                 self.afc_step();
                 self.scope_step();
                 self.rig_step(&events);
+                self.tx_step(&events);
             }
 
             if self.taps.spectrum_enabled.load(Ordering::Relaxed) && n > 0 {
@@ -718,6 +798,13 @@ impl DeviceRunner {
             }
         }
 
+        // TX stops first (spec: clean shutdown with TX stopped before anything else).
+        if let Some(req) = self.tx_req.take() {
+            let _ = req.send(TxRequest::Stop);
+        }
+        if let Some(h) = self.tx_worker.take() {
+            let _ = h.join();
+        }
         if let Some(ev) = &events {
             let _ = ev.send(EngineEvent::SourceFinished {
                 device: self.name.clone(),
@@ -749,6 +836,74 @@ impl DeviceRunner {
                 seconds = format!("{secs:.1}"), "channel finished");
         }
         Ok(stats)
+    }
+
+    /// Forward KISS client frames / parameter commands to the TX worker; publish DCD and TX
+    /// frequency for channel access.
+    fn tx_step(&mut self, events: &Option<Sender<EngineEvent>>) {
+        use kiss::Command;
+        for (i, c) in self.channels.iter_mut().enumerate() {
+            c.tx_shared.dcd.store(c.rx.dcd(), Ordering::Relaxed);
+            c.tx_shared.set_freq(c.tx_freq);
+            while let Ok(inb) = c.inbound.try_recv() {
+                let f = inb.frame;
+                let Some(req) = &self.tx_req else {
+                    if !self.warned_no_tx {
+                        self.warned_no_tx = true;
+                        let msg = format!(
+                            "{}: KISS client sent a frame but this device cannot transmit",
+                            self.name
+                        );
+                        tracing::warn!("{msg}");
+                        if let Some(ev) = events {
+                            let _ = ev.send(EngineEvent::Error {
+                                device: self.name.clone(),
+                                message: msg,
+                            });
+                        }
+                    }
+                    continue;
+                };
+                let txc = c.cfg.tx.get_or_insert_with(Default::default);
+                let v = f.data.first().copied().unwrap_or(0) as u32;
+                let params_changed = match f.command {
+                    Command::Data => {
+                        let _ = req.send(TxRequest::Frame {
+                            channel: i,
+                            data: f.data,
+                        });
+                        false
+                    }
+                    Command::TxDelay => {
+                        txc.txdelay_ms = v * 10;
+                        true
+                    }
+                    Command::Persistence => {
+                        txc.persist = v as u8;
+                        true
+                    }
+                    Command::SlotTime => {
+                        txc.slottime_ms = v * 10;
+                        true
+                    }
+                    Command::TxTail => {
+                        txc.txtail_ms = v * 10;
+                        true
+                    }
+                    Command::FullDuplex => {
+                        txc.full_duplex = v != 0;
+                        true
+                    }
+                    _ => false,
+                };
+                if params_changed {
+                    let _ = req.send(TxRequest::Params {
+                        channel: i,
+                        tx: txc.clone(),
+                    });
+                }
+            }
+        }
     }
 
     /// Apply frequency changes from rigctld clients (Gpredict Doppler control).

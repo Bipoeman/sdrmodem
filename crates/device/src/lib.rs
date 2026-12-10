@@ -7,6 +7,7 @@ pub mod file;
 pub mod live;
 pub mod params;
 pub mod rtlsdr;
+pub mod tx;
 
 pub use live::{DeviceControl, DeviceListing, LiveOptions, OpenedDevice};
 pub use params::{ParamDesc, ParamKind, ParamValue};

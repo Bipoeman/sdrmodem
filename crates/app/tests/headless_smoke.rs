@@ -187,3 +187,98 @@ fn bare_profile_name_missing_gives_clear_error() {
         "{err}"
     );
 }
+
+/// KISS client → TX queue → TX file sink; Dire Wolf (if installed) decodes the result.
+/// Then the same with transmit disarmed: nothing may be sent.
+#[test]
+fn kiss_to_transmit_file() {
+    let dir = std::env::temp_dir().join(format!("sdrmodem-tx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 4 s of silence as the receive source (played in real time).
+    let silence = dir.join("silence.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 22_050,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(&silence, spec).unwrap();
+    for _ in 0..22_050 * 4 {
+        w.write_sample(0i16).unwrap();
+    }
+    w.finalize().unwrap();
+
+    for armed in [true, false] {
+        let port = free_port();
+        let out = dir.join(format!("tx-{armed}.wav"));
+        let profile = dir.join("tx.toml");
+        std::fs::write(
+            &profile,
+            format!(
+                r#"
+[[device]]
+kind = "file"
+input = "silence.wav"
+realtime = true
+tx_armed = {armed}
+tx_ranges = [[144000000.0, 146000000.0]]
+tx_file = "{}"
+
+[[device.channel]]
+mode = "afsk1200"
+kiss_port = {port}
+tx_freq = 144390000.0
+
+[device.channel.tx]
+enabled = true
+full_duplex = true
+"#,
+                out.display()
+            ),
+        )
+        .unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sdrmodem"))
+            .args(["--headless", "-c"])
+            .arg(&profile)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut c = connect_retry(port);
+        for i in 0..3 {
+            let f = build_ui(
+                "N0CALL-9",
+                "APZSDR",
+                &[],
+                format!(">KISS TX test {i}").as_bytes(),
+            );
+            use std::io::Write;
+            c.write_all(&kiss::KissFrame::data(0, f).encode()).unwrap();
+        }
+        let status = child.wait().unwrap();
+        let mut stderr = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert!(status.success(), "{stderr}");
+        if armed {
+            assert!(stderr.contains("transmitted"), "{stderr}");
+            if let Ok(o) = Command::new("atest")
+                .args(["-B", "1200"])
+                .arg(&out)
+                .output()
+            {
+                let text = String::from_utf8_lossy(&o.stdout);
+                let n = text.lines().filter(|l| l.contains("DECODED[")).count();
+                assert_eq!(n, 3, "Dire Wolf decoded {n}/3 from our TX\n{text}");
+            }
+        } else {
+            assert!(stderr.contains("not armed"), "{stderr}");
+            assert!(!stderr.contains("transmitted"), "{stderr}");
+        }
+    }
+    std::fs::remove_dir_all(dir).ok();
+}

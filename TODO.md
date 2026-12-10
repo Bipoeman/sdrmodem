@@ -86,14 +86,15 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 ### P3 — Transmit + Gpredict control
 
 - [ ] Pluto clone backend (libiio): RX + TX, full duplex, TX attenuation, up to S-band
-- [ ] Modulators for all P0–P2 modes (AFSK, G3RUH FSK, GFSK/GMSK)
-- [ ] Framers: AX.25/HDLC (TXDELAY flags, TXTAIL), FX.25 TX, IL2P TX
-- [ ] Independent RX and TX mode/baud per channel
+- [x] Modulators for all P0–P2 modes (AFSK incl. HF USB, G3RUH FSK, GFSK/GMSK, SX127x) → audio or FM/SSB IQ
+- [x] Framers: AX.25/HDLC (TXDELAY flags, TXTAIL), FX.25 TX, IL2P TX, SX127x — Dire Wolf decodes 80/80 (`--test interop`)
+- [x] Independent RX and TX mode/baud per channel (`[device.channel.tx] mode`)
 - [x] Per-channel TX frequency (`tx_freq`, CLI `--tx-freq`, rigctld `I`/VFO Sub) — stored; used by TX path
-- [ ] KISS TX path: frames from any client into the channel TX queue
-- [ ] Half-duplex channel access: DCD, PERSIST, SLOTTIME, TXDELAY, TXTAIL (config + KISS commands)
-- [ ] Full-duplex mode (satellite)
-- [ ] TX safety: per-tab arm (off by default), max-TX watchdog, allowed frequency ranges, always-visible TX indicator
+- [x] KISS TX path: frames from any client into the channel TX queue
+- [x] Half-duplex channel access: DCD, PERSIST, SLOTTIME, TXDELAY, TXTAIL (config + KISS commands)
+- [x] Full-duplex mode (satellite)
+- [x] TX safety (engine): per-tab arm (off by default), max-TX watchdog, allowed ranges (none = refuse), TX status for indicator
+- [ ] TX safety (GUI): always-visible TX indicator, arm control
 - [ ] RX/TX selector button: popup sub-selector, click = select, double-click = enable/disable TX, hover tooltips, RX/TX scopes side by side
 - [x] rigctld-compatible server per channel (`rigctl_port`, CLI `--rigctl-port`, GUI toggle; GUI suggests 4532+)
   - [x] `F`/`f` → RX frequency; `I`/`i` split + VFO Main/Sub ("Duplex TRX") → TX frequency
@@ -101,9 +102,9 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
   - [ ] Verify `\dump_state` against Hamlib's `rigctl -m 2` (needs libhamlib-utils) and Gpredict
   - [x] Localhost bind by default; explicit opt-in for network bind (`rigctl_bind`)
   - [x] Applied as digital shift; hardware retune only when channel leaves captured band
-  - [ ] TX frequency changes deferred to frame boundary; allowed-range checks enforced
+  - [x] TX frequency changes deferred to frame boundary; allowed-range checks enforced
   - [x] "Tracked by rigctld" badge in GUI
-- [ ] TX-to-file sink (for testing without RF)
+- [x] TX-to-file sink (`tx_file`: .wav audio or .cf32 IQ) — KISS → TX → WAV → Dire Wolf end-to-end test
 - [ ] Interop tests: sdrmodem TX ⇄ Dire Wolf / SoundModem / hardware TNC; Gpredict + `rigctl` client
 - **Done when:** a Pluto-clone transmission is decoded by Dire Wolf, and Gpredict tunes RX/TX during a pass.
 
