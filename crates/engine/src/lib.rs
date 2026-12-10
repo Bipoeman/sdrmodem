@@ -46,6 +46,11 @@ pub enum EngineCmd {
     SetScope(Option<usize>),
     /// Arm / disarm transmit for this device.
     SetTxArmed(bool),
+    /// Queue a frame for transmission on a channel (GUI beacon / test).
+    Transmit {
+        channel: usize,
+        data: Vec<u8>,
+    },
     /// Reply with the device's current configuration (for saving profiles).
     GetConfig(Sender<DeviceConfig>),
     Stop,

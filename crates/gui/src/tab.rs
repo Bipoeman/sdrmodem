@@ -27,6 +27,10 @@ pub struct Tab {
     pub scope_on: bool,
     scope_for: Option<usize>,
     scope_points: Vec<[f32; 2]>,
+    /// TX view state.
+    beacon: String,
+    beacon_channel: usize,
+    ranges_text: String,
 }
 
 /// A small filled status dot (egui's default fonts have no "●" glyph).
@@ -87,6 +91,7 @@ impl Tab {
             .map(|f| format!("{:.6}", f / 1e6))
             .unwrap_or_default();
         let rate_text = cfg.sample_rate.map(|r| format!("{r}")).unwrap_or_default();
+        let ranges_text = format_ranges(&cfg.tx_ranges);
         Self {
             cfg,
             handle: None,
@@ -101,6 +106,9 @@ impl Tab {
             scope_on: false,
             scope_for: None,
             scope_points: Vec::new(),
+            beacon: "N0CALL>APZSDR:>sdrmodem test".into(),
+            beacon_channel: 0,
+            ranges_text,
         }
     }
 
@@ -125,6 +133,8 @@ impl Tab {
         self.scope_for = None;
         self.error = None;
         let mut cfg = self.cfg.clone();
+        // Safety: a tab always starts disarmed in the GUI; arm explicitly (double-click TX).
+        cfg.tx_armed = false;
         if cfg.name.is_none() {
             cfg.name = Some(kind_label(cfg.kind).to_lowercase());
         }
@@ -725,6 +735,186 @@ impl Tab {
                 });
             }
         }
+    }
+}
+
+fn format_ranges(r: &[[f64; 2]]) -> String {
+    r.iter()
+        .map(|x| format!("{}-{}", x[0] / 1e6, x[1] / 1e6))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parse "144-146, 430-440" (MHz) into Hz ranges.
+fn parse_ranges(t: &str) -> Option<Vec<[f64; 2]>> {
+    t.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (a, b) = p.split_once('-')?;
+            Some([parse_user_freq(a)?, parse_user_freq(b)?])
+        })
+        .collect()
+}
+
+impl Tab {
+    /// TX view: device TX setup, per-channel TX settings, beacon, RX eye + TX state side by side.
+    pub fn tx_view(&mut self, ui: &mut egui::Ui) {
+        let running = self.running();
+        let st = self.status.clone();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Transmit");
+                let (t, c) = if !running {
+                    ("device stopped", Color32::GRAY)
+                } else if !st.can_tx {
+                    ("this device cannot transmit", Color32::GRAY)
+                } else if st.transmitting {
+                    ("ON AIR", Color32::from_rgb(255, 80, 70))
+                } else if st.tx_armed {
+                    ("armed", Color32::from_rgb(230, 170, 60))
+                } else {
+                    ("disarmed — double-click TX in the RX/TX menu to arm", Color32::GRAY)
+                };
+                ui.colored_label(c, t);
+            });
+            ui.separator();
+
+            // Device-level TX setup.
+            ui.add_enabled_ui(!running, |ui| {
+                egui::Grid::new("txdev").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                    ui.label("Allowed ranges (MHz)");
+                    let ok = parse_ranges(&self.ranges_text).is_some();
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.ranges_text)
+                            .hint_text("e.g. 144-146, 430-440")
+                            .desired_width(240.0)
+                            .text_color_opt((!ok).then_some(Color32::LIGHT_RED)),
+                    );
+                    if r.changed() {
+                        if let Some(v) = parse_ranges(&self.ranges_text) {
+                            self.cfg.tx_ranges = v;
+                        }
+                    }
+                    r.on_hover_text("Transmission outside these ranges is refused. Empty = transmit is refused everywhere");
+                    ui.end_row();
+                    ui.label("TX to file");
+                    let mut p = self.cfg.tx_file.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut p).hint_text("optional: out.wav / out.cf32").desired_width(240.0))
+                        .on_hover_text("Test without RF: .wav = modulating audio, .cf32 = IQ. Change while stopped")
+                        .changed()
+                    {
+                        self.cfg.tx_file = (!p.is_empty()).then(|| p.into());
+                    }
+                    ui.end_row();
+                });
+            });
+            ui.add_space(6.0);
+
+            ui.columns(2, |cols| {
+                // Left: RX eye (scope) — right: per-channel TX.
+                cols[0].strong("RX");
+                self.scope_ui(&mut cols[0]);
+                cols[1].strong("TX channels");
+                let n = self.cfg.channels.len();
+                for i in 0..n {
+                    let cst = st.channels.get(i).filter(|_| running).cloned();
+                    let ch = &mut self.cfg.channels[i];
+                    let name = ch.name.clone().unwrap_or_else(|| format!("ch{i}"));
+                    egui::Frame::group(cols[1].style()).show(&mut cols[1], |ui| {
+                        ui.horizontal(|ui| {
+                            let on_air = cst.as_ref().is_some_and(|s| s.tx_active);
+                            dot(ui, if on_air { Color32::from_rgb(255, 60, 50) } else { Color32::from_gray(70) });
+                            ui.strong(&name);
+                            if let Some(s) = &cst {
+                                ui.label(RichText::new(format!("{} sent · {} refused", s.tx_sent, s.tx_refused)).weak());
+                            }
+                        });
+                        ui.add_enabled_ui(!running, |ui| {
+                            let tx = ch.tx.get_or_insert_with(Default::default);
+                            egui::Grid::new(format!("tx{i}")).num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
+                                ui.label("Enabled");
+                                ui.checkbox(&mut tx.enabled, "").on_hover_text("Accept frames from KISS clients / beacon");
+                                ui.end_row();
+                                ui.label("Mode");
+                                let cur = tx.mode.map(|m| m.label()).unwrap_or("same as RX");
+                                egui::ComboBox::from_id_salt(format!("txm{i}")).selected_text(cur).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut tx.mode, None, "same as RX");
+                                    for m in Mode::ALL {
+                                        ui.selectable_value(&mut tx.mode, Some(m), m.label());
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Framing");
+                                egui::ComboBox::from_id_salt(format!("txf{i}"))
+                                    .selected_text(format!("{:?}", tx.framing).to_uppercase())
+                                    .show_ui(ui, |ui| {
+                                        for f in [config::TxFraming::Ax25, config::TxFraming::Fx25, config::TxFraming::Il2p] {
+                                            ui.selectable_value(&mut tx.framing, f, format!("{f:?}").to_uppercase());
+                                        }
+                                    });
+                                ui.end_row();
+                                ui.label("TXDELAY / TXTAIL");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut tx.txdelay_ms).range(0..=2000).suffix(" ms"));
+                                    ui.add(egui::DragValue::new(&mut tx.txtail_ms).range(0..=500).suffix(" ms"));
+                                });
+                                ui.end_row();
+                                ui.label("PERSIST / SLOTTIME");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut tx.persist).range(0..=255));
+                                    ui.add(egui::DragValue::new(&mut tx.slottime_ms).range(0..=1000).suffix(" ms"));
+                                });
+                                ui.end_row();
+                                ui.label("Full duplex");
+                                ui.checkbox(&mut tx.full_duplex, "").on_hover_text("Transmit without waiting for a clear channel (satellites)");
+                                ui.end_row();
+                                ui.label("Watchdog");
+                                ui.add(egui::DragValue::new(&mut tx.max_tx_s).range(0.5..=120.0).suffix(" s max"));
+                                ui.end_row();
+                                ui.label("TX frequency");
+                                let mut txf = ch.tx_freq.map(|f| format!("{:.6}", f / 1e6)).unwrap_or_default();
+                                if ui
+                                    .add(egui::TextEdit::singleline(&mut txf).hint_text("same as RX").desired_width(110.0))
+                                    .changed()
+                                {
+                                    ch.tx_freq = parse_user_freq(&txf);
+                                }
+                                ui.end_row();
+                            });
+                        });
+                    });
+                }
+            });
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Send");
+                ui.add(egui::TextEdit::singleline(&mut self.beacon).desired_width(320.0))
+                    .on_hover_text("TNC2 text: SRC>DEST,DIGI:info");
+                let names: Vec<String> =
+                    self.cfg.channels.iter().enumerate().map(|(i, c)| c.name.clone().unwrap_or_else(|| format!("ch{i}"))).collect();
+                egui::ComboBox::from_id_salt("beaconch")
+                    .selected_text(names.get(self.beacon_channel).cloned().unwrap_or_default())
+                    .show_ui(ui, |ui| {
+                        for (i, n) in names.iter().enumerate() {
+                            ui.selectable_value(&mut self.beacon_channel, i, n);
+                        }
+                    });
+                let can = running && st.can_tx && st.tx_armed;
+                if ui
+                    .add_enabled(can, egui::Button::new("Transmit"))
+                    .on_disabled_hover_text("Start the device, have a TX sink, and arm transmit first")
+                    .clicked()
+                {
+                    match framing::ax25::parse_tnc2(&self.beacon) {
+                        Ok(data) => self.send(EngineCmd::Transmit { channel: self.beacon_channel, data }),
+                        Err(e) => self.error = Some(format!("beacon: {e}")),
+                    }
+                }
+            });
+        });
     }
 }
 

@@ -94,8 +94,9 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [x] Half-duplex channel access: DCD, PERSIST, SLOTTIME, TXDELAY, TXTAIL (config + KISS commands)
 - [x] Full-duplex mode (satellite)
 - [x] TX safety (engine): per-tab arm (off by default), max-TX watchdog, allowed ranges (none = refuse), TX status for indicator
-- [ ] TX safety (GUI): always-visible TX indicator, arm control
-- [ ] RX/TX selector button: popup sub-selector, click = select, double-click = enable/disable TX, hover tooltips, RX/TX scopes side by side
+- [x] TX safety (GUI): always-visible TX indicator (TX off / TX ARMED / ON AIR), arm by double-click; GUI tabs always start disarmed
+- [x] RX/TX selector button: popup sub-selector, click = select, double-click = arm/disarm TX, hover tooltips; TX view with RX eye and TX channels side by side, beacon sender
+- [ ] TX scope (modulated waveform of the last transmission)
 - [x] rigctld-compatible server per channel (`rigctl_port`, CLI `--rigctl-port`, GUI toggle; GUI suggests 4532+)
   - [x] `F`/`f` → RX frequency; `I`/`i` split + VFO Main/Sub ("Duplex TRX") → TX frequency
   - [x] Other commands (mode, PTT, `\dump_state`, `\chk_vfo`, …) answered, no effect

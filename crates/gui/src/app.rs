@@ -38,7 +38,6 @@ pub struct SdrApp {
     volume: f32,
     // RX/TX selector.
     direction: Direction,
-    tx_enabled: bool,
     tab_rects: Vec<egui::Rect>,
 }
 
@@ -67,7 +66,6 @@ impl SdrApp {
             audio: None,
             volume: 0.5,
             direction: Direction::Rx,
-            tx_enabled: false,
             tab_rects: Vec::new(),
         };
         match initial {
@@ -341,32 +339,89 @@ impl SdrApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.rxtx_selector(ui)
+                self.rxtx_selector(ui);
+                self.tx_indicator(ui);
             });
         });
     }
 
-    /// RX/TX selector: click selects the view, double-click enables/disables TX.
+    /// RX/TX selector: click selects the view; double-click on TX arms/disarms transmit.
     fn rxtx_selector(&mut self, ui: &mut egui::Ui) {
         let label = match self.direction {
             Direction::Rx => "RX v",
             Direction::Tx => "TX v",
         };
+        let tab = self.tabs.get(self.active);
+        let can_tx = tab.is_some_and(|t| t.running() && t.status.can_tx);
+        let armed = tab.is_some_and(|t| t.status.tx_armed);
+        let mut toggle = false;
         ui.menu_button(label, |ui| {
             let rx = ui
                 .selectable_label(self.direction == Direction::Rx, "RX  receive")
-                .on_hover_text("Receive view: spectrum, channels, decoded packets");
+                .on_hover_text("Receive view: spectrum, waterfall, channels");
             if rx.clicked() {
                 self.direction = Direction::Rx;
             }
-            let tx_text = format!("TX  transmit {}", if self.tx_enabled { "(enabled)" } else { "(disabled)" });
-            let tx = ui.add_enabled(false, egui::Button::selectable(self.direction == Direction::Tx, tx_text));
-            tx.on_disabled_hover_text(
-                "Click selects the TX view, double-click enables/disables transmit.\nTransmit arrives with the Pluto support (phase P3).",
-            );
+            let state = if !can_tx {
+                "(no TX device)"
+            } else if armed {
+                "(ARMED)"
+            } else {
+                "(disarmed)"
+            };
+            let text = RichText::new(format!("TX  transmit {state}")).color(if armed {
+                Color32::from_rgb(255, 90, 80)
+            } else {
+                ui.visuals().text_color()
+            });
+            let tx = ui.add(egui::Button::selectable(self.direction == Direction::Tx, text));
+            let tip = if can_tx {
+                "Click: show the TX view. Double-click: arm / disarm transmit for this tab."
+            } else {
+                "Click: show the TX view. This device cannot transmit (needs a Pluto, or tx_file for testing)."
+            };
+            let tx = tx.on_hover_text(tip);
+            if tx.double_clicked() && can_tx {
+                toggle = true;
+            } else if tx.clicked() {
+                self.direction = Direction::Tx;
+            }
         })
         .response
         .on_hover_text("Select receive or transmit view");
+        if toggle {
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                t.send(EngineCmd::SetTxArmed(!armed));
+            }
+        }
+    }
+
+    /// Always-visible TX state of the active tab.
+    fn tx_indicator(&self, ui: &mut egui::Ui) {
+        let Some(t) = self.tabs.get(self.active) else {
+            return;
+        };
+        if !t.running() || !t.status.can_tx {
+            return;
+        }
+        let (text, fill) = if t.status.transmitting {
+            ("ON AIR", Color32::from_rgb(220, 40, 30))
+        } else if t.status.tx_armed {
+            ("TX ARMED", Color32::from_rgb(170, 110, 20))
+        } else {
+            ("TX off", Color32::from_gray(60))
+        };
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(4)
+            .inner_margin(egui::Margin::symmetric(8, 2))
+            .show(ui, |ui| {
+                ui.label(RichText::new(text).strong().color(Color32::WHITE))
+            })
+            .response
+            .on_hover_text(
+                "Transmit state of this tab. Double-click TX in the RX/TX menu to arm or disarm.",
+            );
     }
 
     fn profile_menu(&mut self, ui: &mut egui::Ui) {
@@ -615,9 +670,9 @@ impl eframe::App for SdrApp {
 
         egui::CentralPanel::default().show(ui, |ui| {
             if self.direction == Direction::Tx {
-                ui.centered_and_justified(|ui| {
-                    ui.label("Transmit arrives with Pluto support (phase P3).")
-                });
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.tx_view(ui);
+                }
                 return;
             }
             if let Some(tab) = self.tabs.get_mut(self.active) {

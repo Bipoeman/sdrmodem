@@ -204,8 +204,55 @@ pub fn build_ui(src: &str, dest: &str, digis: &[&str], info: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Parse TNC2 monitor text (`SRC>DEST,DIGI1,DIGI2:info`) into an AX.25 UI frame (no FCS).
+pub fn parse_tnc2(text: &str) -> Result<Vec<u8>, String> {
+    let (head, info) = text
+        .split_once(':')
+        .ok_or("missing ':' between header and info")?;
+    let (src, rest) = head
+        .split_once('>')
+        .ok_or("missing '>' after the source callsign")?;
+    let mut path = rest.split(',');
+    let dest = path
+        .next()
+        .filter(|d| !d.is_empty())
+        .ok_or("missing destination")?;
+    let digis: Vec<&str> = path.collect();
+    if digis.len() > 8 {
+        return Err("more than 8 digipeaters".into());
+    }
+    let valid = |c: &str| {
+        let call = c.trim_end_matches('*');
+        let (base, ssid) = call.split_once('-').unwrap_or((call, "0"));
+        !base.is_empty()
+            && base.len() <= 6
+            && base.chars().all(|ch| ch.is_ascii_alphanumeric())
+            && ssid.parse::<u8>().is_ok_and(|n| n <= 15)
+    };
+    for c in std::iter::once(src)
+        .chain(std::iter::once(dest))
+        .chain(digis.iter().copied())
+    {
+        if !valid(c) {
+            return Err(format!("invalid callsign '{c}'"));
+        }
+    }
+    Ok(build_ui(src, dest, &digis, info.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tnc2_parse_roundtrip() {
+        let f = super::parse_tnc2("N0CALL-9>APRS,WIDE1-1,WIDE2-1:>hello").unwrap();
+        assert_eq!(
+            super::Ax25Frame::parse(&f).unwrap().to_tnc2(),
+            "N0CALL-9>APRS,WIDE1-1,WIDE2-1:>hello"
+        );
+        assert!(super::parse_tnc2("bad").is_err());
+        assert!(super::parse_tnc2("TOOLONGCALL>APRS:x").is_err());
+    }
+
     use super::*;
 
     #[test]

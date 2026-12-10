@@ -99,6 +99,22 @@ struct Cli {
     #[arg(long, value_name = "HZ", value_parser = parse_freq_arg)]
     tx_freq: Option<f64>,
 
+    /// Arm transmit for the first device and enable TX on its first channel (needs --tx-range).
+    #[arg(long)]
+    tx_arm: bool,
+
+    /// Allowed transmit range in MHz, repeatable: --tx-range 144-146 --tx-range 430-440
+    #[arg(long = "tx-range", value_name = "LO-HI")]
+    tx_range: Vec<String>,
+
+    /// Send transmissions to a file instead of a radio (.wav audio or .cf32 IQ).
+    #[arg(long, value_name = "PATH")]
+    tx_file: Option<PathBuf>,
+
+    /// Transmit framing for the first channel: ax25, fx25, il2p.
+    #[arg(long, value_name = "FRAMING")]
+    tx_framing: Option<String>,
+
     /// Enable AFC (automatic frequency control) on the first channel.
     #[arg(long)]
     afc: bool,
@@ -222,6 +238,22 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
     if let Some(i) = cli.index {
         dev.index = Some(i);
     }
+    for r in &cli.tx_range {
+        let (a, b) = r
+            .split_once('-')
+            .with_context(|| format!("--tx-range expects LO-HI in MHz, got '{r}'"))?;
+        let mhz = |x: &str| -> Result<f64> {
+            let v = config::parse_freq(x).with_context(|| format!("invalid frequency '{x}'"))?;
+            Ok(if v < 100_000.0 { v * 1e6 } else { v })
+        };
+        dev.tx_ranges.push([mhz(a)?, mhz(b)?]);
+    }
+    if let Some(f) = &cli.tx_file {
+        dev.tx_file = Some(f.clone());
+    }
+    if cli.tx_arm {
+        dev.tx_armed = true;
+    }
     for s in &cli.set {
         let (k, v) = parse_set(s)?;
         dev.params.insert(k, v);
@@ -269,6 +301,15 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
         }
         if cli.afc {
             ch.afc = true;
+        }
+        if cli.tx_arm || cli.tx_framing.is_some() {
+            let tx = ch.tx.get_or_insert_with(Default::default);
+            tx.enabled = true;
+            if let Some(f) = &cli.tx_framing {
+                tx.framing = toml::Value::String(f.to_ascii_lowercase())
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("--tx-framing: use ax25, fx25 or il2p"))?;
+            }
         }
         if let Some(p) = cli.rigctl_port {
             ch.rigctl_port = Some(p);

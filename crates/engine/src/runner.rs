@@ -612,6 +612,12 @@ impl DeviceRunner {
                 self.spectrum_cfg = (fft_size, fps, averaging);
                 self.spectrum = None; // rebuilt lazily
             }
+            EngineCmd::Transmit { channel, data } => match &self.tx_req {
+                Some(req) => {
+                    let _ = req.send(TxRequest::Frame { channel, data });
+                }
+                None => err("this device cannot transmit (no TX sink: Pluto or tx_file)".into()),
+            },
             EngineCmd::SetTxArmed(on) => {
                 self.tx_armed = on;
                 match &self.tx_req {
