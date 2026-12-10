@@ -180,13 +180,15 @@ pub struct ChannelRx {
     soft: Vec<SoftBit>,
     hard: Vec<u8>,
     raw_frames: Vec<Frame>,
+    /// Which decoder produced each entry of `raw_frames` (0 HDLC, 1 FX.25, 2 IL2P, 3 raw).
+    raw_src: Vec<u8>,
     level_db: f32,
     /// Mean discriminator output while DCD is set (FM channels) → carrier offset.
     freq_offset: f64,
     audio_tap: Option<rtrb::Producer<f32>>,
     /// Samples processed at the demodulator rate (for de-duplication timing).
     clock: u64,
-    recent: VecDeque<(u64, u64)>,
+    recent: VecDeque<(u64, u64, u8)>,
     stats: DecodeStats,
 }
 
@@ -307,6 +309,7 @@ impl ChannelRx {
             soft: Vec::new(),
             hard: Vec::new(),
             raw_frames: Vec::new(),
+            raw_src: Vec::new(),
             level_db: -120.0,
             freq_offset: 0.0,
             audio_tap: None,
@@ -422,10 +425,12 @@ impl ChannelRx {
         self.hard.extend(self.soft.iter().map(|&b| modem::hard(b)));
 
         self.raw_frames.clear();
+        self.raw_src.clear();
         match &mut self.bits {
             Bits::Sx127x(d) => {
                 let before = d.bad_crc;
                 d.push(&self.hard, &mut self.raw_frames);
+                self.raw_src.resize(self.raw_frames.len(), 3);
                 self.stats.bad += d.bad_crc - before;
                 self.stats.raw += self.raw_frames.len() as u64;
             }
@@ -442,6 +447,7 @@ impl ChannelRx {
                 // IL2P sees raw bits.
                 let n0 = self.raw_frames.len();
                 il2p.push(&self.hard, &mut self.raw_frames);
+                self.raw_src.resize(self.raw_frames.len(), 2);
                 self.stats.il2p += (self.raw_frames.len() - n0) as u64;
                 // HDLC + FX.25 see descrambled, NRZI-decoded bits.
                 data.clear();
@@ -454,6 +460,7 @@ impl ChannelRx {
                 }
                 let n1 = self.raw_frames.len();
                 fx25.push(data, &mut self.raw_frames);
+                self.raw_src.resize(self.raw_frames.len(), 1);
                 self.stats.fx25 += (self.raw_frames.len() - n1) as u64;
                 let n2 = self.raw_frames.len();
                 for &b in data.iter() {
@@ -461,6 +468,7 @@ impl ChannelRx {
                         self.raw_frames.push(f);
                     }
                 }
+                self.raw_src.resize(self.raw_frames.len(), 0);
                 self.stats.hdlc += (self.raw_frames.len() - n2) as u64;
                 self.stats.bad +=
                     (hdlc.bad_fcs - bad0) + (fx25.failed - fxf0) + (il2p.failed - ilf0);
@@ -469,22 +477,25 @@ impl ChannelRx {
             }
         }
 
-        // De-duplicate: identical frames within one second.
-        let window = self.demod.sample_rate() as u64;
+        // De-duplicate across decoders: a clean FX.25 block also decodes as plain HDLC (up to a
+        // block later). Identical frames from the *same* decoder are genuine repeats and kept.
+        let window = 2 * self.demod.sample_rate() as u64;
         while self
             .recent
             .front()
-            .is_some_and(|&(_, t)| self.clock.saturating_sub(t) > window)
+            .is_some_and(|&(_, t, _)| self.clock.saturating_sub(t) > window)
         {
             self.recent.pop_front();
         }
-        for f in self.raw_frames.drain(..) {
+        for (f, src) in self.raw_frames.drain(..).zip(self.raw_src.drain(..)) {
             let h = hash(&f.data);
-            if self.recent.iter().any(|&(rh, _)| rh == h) {
+            if self.recent.iter().any(|&(rh, _, rs)| rh == h && rs != src) {
                 self.stats.duplicates += 1;
+                // Keep it once: later repeats from either decoder still count.
+                self.recent.retain(|&(rh, _, _)| rh != h);
                 continue;
             }
-            self.recent.push_back((h, self.clock));
+            self.recent.push_back((h, self.clock, src));
             out.push(f);
         }
     }

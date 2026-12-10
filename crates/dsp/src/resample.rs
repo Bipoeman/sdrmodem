@@ -27,6 +27,10 @@ impl<T: Sample> Decimator<T> {
         self.factor
     }
 
+    pub fn taps(&self) -> usize {
+        self.fir.len()
+    }
+
     pub fn process(&mut self, input: &[T], out: &mut Vec<T>) {
         out.reserve(input.len() / self.factor + 1);
         for &x in input {
@@ -87,7 +91,13 @@ impl<T: Sample> MultiStageDecimator<T> {
     /// Choose a total decimation so the output rate is the largest integer division of
     /// `in_rate` that is still ≥ `min_out_rate`.
     pub fn design(in_rate: f64, min_out_rate: f64, passband_hz: f64, atten_db: f64) -> Self {
-        let total = ((in_rate / min_out_rate).floor() as usize).max(1);
+        // Largest factor ≤ in/min whose prime factors are all small, so it splits into short
+        // stages (a prime like 109 would force one huge single-stage filter).
+        let max_total = ((in_rate / min_out_rate).floor() as usize).max(1);
+        let total = (1..=max_total)
+            .rev()
+            .find(|&m| largest_prime_factor(m) <= 7)
+            .unwrap_or(1);
         let factors = factorize_stages(total);
         let mut stages = Vec::new();
         let mut rate = in_rate;
@@ -125,6 +135,11 @@ impl<T: Sample> MultiStageDecimator<T> {
         self.stages.iter().map(|s| s.factor()).product()
     }
 
+    /// (decimation, taps) per stage, for diagnostics.
+    pub fn stage_info(&self) -> Vec<(usize, usize)> {
+        self.stages.iter().map(|s| (s.factor(), s.taps())).collect()
+    }
+
     pub fn process(&mut self, input: &[T], out: &mut Vec<T>) {
         if self.stages.is_empty() {
             out.extend_from_slice(input);
@@ -142,6 +157,19 @@ impl<T: Sample> MultiStageDecimator<T> {
         out.extend_from_slice(&cur);
         self.scratch = cur;
     }
+}
+
+fn largest_prime_factor(mut n: usize) -> usize {
+    let mut largest = 1;
+    let mut p = 2;
+    while p * p <= n {
+        while n.is_multiple_of(p) {
+            largest = p;
+            n /= p;
+        }
+        p += 1;
+    }
+    largest.max(n)
 }
 
 /// Split a decimation factor into stages, largest first, each ≤ 16 where possible.
@@ -180,6 +208,20 @@ mod tests {
     use super::*;
     use crate::nco::Nco;
     use crate::C32;
+
+    #[test]
+    fn avoids_prime_decimation() {
+        // 2.4 MSPS → ≥ 22 kHz would be ×109 (prime); must pick a smooth factor instead.
+        let d = MultiStageDecimator::<C32>::design(2_400_000.0, 22_000.0, 7_000.0, 60.0);
+        assert_eq!(d.factor(), 108);
+        assert!(
+            d.stage_info()
+                .iter()
+                .all(|&(m, taps)| m <= 16 && taps < 400),
+            "{:?}",
+            d.stage_info()
+        );
+    }
 
     #[test]
     fn factorize() {

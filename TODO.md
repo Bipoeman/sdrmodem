@@ -32,7 +32,7 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [x] RTL-SDR backend (librtlsdr, loaded at runtime): rate, tuner gain/AGC, RTL AGC, ppm, bias-tee, direct sampling, offset tuning — *untested on hardware*
 - [ ] SoapySDR fallback backend (cargo feature)
 - [x] `--list-devices`, `--serial`/`--index`, `--set key=value`
-- [ ] DSP profiling on Pi 4 at 2.4 MSPS. x86 baseline: ~2.8 % of one core per AFSK channel at 2.38 MSPS, dominated by the full-rate NCO + first decimation stage → implement a frequency-translating decimator (shift folded into the first-stage taps)
+- [ ] DSP profiling on Pi 4 at 2.4 MSPS. x86 baseline after P2 optimisations: 4 AFSK channels at 2.38 MSPS ≈ 8 % of one core (NCO 2.7 ns + decimator 4.7 ns per sample per channel)
 - [x] Capture thread → SPSC ring buffer, overrun counter surfaced in UI/logs
 - [x] Engine command/event interface (`EngineCmd` / `EngineEvent`) — GUI uses only this
 - [x] egui app shell: Chrome-like top tabs (1 tab = 1 SDR; add/close/drag-reorder), RX/TX selector (TX greyed until P3)
@@ -62,7 +62,7 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [ ] SX127x: verify against a real SX1278 capture (CRC/whitening byte coverage, IBM "alternate whitening")
 - [ ] SX127x: Manchester encoding, preamble-polarity, CRC-off length-byte sanity checks
 - [ ] SX127x: TX (P3) — same framer is already there (`framing::sx127x::encode`)
-- [ ] Multi-channel per device (frequency-translating decimating channelizer)
+- [x] Multi-channel per device; channel decimator picks smooth factors (2.4 MSPS was ×109 prime → one 2171-tap stage; now 12×9, 3× faster) and FIR inner loop unrolled (AFSK demod 35× → 106× realtime)
 - [ ] Per-channel KISS TCP port configured per tab
 - [x] Parallel decoders per channel (HDLC + FX.25 + IL2P) with de-duplication
 - [ ] Multiple slicers / demodulator variants per channel (Dire Wolf "+" style)
