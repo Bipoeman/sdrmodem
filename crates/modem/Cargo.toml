@@ -13,6 +13,7 @@ name = "modem"
 [dependencies]
 dsp.workspace = true
 num-complex.workspace = true
+rustfft.workspace = true
 
 [dev-dependencies]
 rand.workspace = true

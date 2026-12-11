@@ -440,6 +440,7 @@ impl ChannelRx {
             let mut psk = PskDemod::new(rate, psk_params(cfg));
             if matches!(cfg.mode, Mode::Bpsk | Mode::Qpsk) {
                 psk.set_max_offset(cfg.psk_or_default().freq_tolerance.max(50.0));
+                psk.set_acquisition(true);
             }
             Demod::Psk {
                 psk: Box::new(psk),
@@ -538,6 +539,17 @@ impl ChannelRx {
     pub fn set_offset(&mut self, offset_hz: f64) {
         if let Some(fe) = &mut self.front {
             fe.nco.set_freq(-offset_hz / fe.in_rate);
+        }
+    }
+
+    /// AFC retune: move the channel to `offset_hz` and hand the difference over to a PSK
+    /// demodulator's carrier tracker, so the correction isn't applied twice.
+    pub fn afc_retune(&mut self, offset_hz: f64) {
+        let delta = offset_hz - self.offset();
+        self.set_offset(offset_hz);
+        if let Demod::Psk { psk, .. } = &mut self.demod {
+            psk.shift_freq(-delta);
+            self.freq_offset = psk.freq_offset();
         }
     }
 

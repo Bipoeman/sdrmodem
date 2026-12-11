@@ -119,7 +119,7 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [ ] Audio-PSK SoundModem modes: BPSK 300–2400, QPSK 3600/4800 (need SoundModem's tone plan)
 - [ ] Derive and document exact SoundModem PSK waveform; verify against real SoundModem
 - [x] RF-PSK BPSK (coherent or differential detection) + differential QPSK, user-selectable baud — RX + TX; real PicSat / GR01 / KR01 BPSK 1200 recordings decode
-- [ ] PSK: coarse carrier acquisition (FFT of the squared signal) to widen pull-in beyond ~±80 Hz at 1200 Bd
+- [x] PSK: coarse carrier acquisition (FFT of the M-th power over ±freq_tolerance), AFC for PSK (verified live: Pico/Si5351 BPSK 1.5 kHz off)
 - [x] Constellation scope (GUI Scope panel switches to I/Q scatter for PSK channels)
 - [x] IL2P/FX.25 over PSK modes (TX→RX loopback for all framings; differential BPSK re-integrates bits for IL2P)
 - **Done when:** QPSK 2400 interoperates with SoundModem both ways; RF-BPSK satellite recording decodes.

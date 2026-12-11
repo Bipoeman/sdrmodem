@@ -76,7 +76,8 @@ struct Cli {
     #[arg(long, value_name = "HZ", value_parser = parse_freq_arg, allow_negative_numbers = true)]
     offset: Option<f64>,
 
-    /// Modem mode (first channel): afsk1200, sx127x.
+    /// Modem mode (first channel): afsk1200, afsk300, v23, g3ruh4800, g3ruh9600, g3ruh19200,
+    /// gmsk, qpsk2400, bpsk, qpsk, sx127x.
     #[arg(long, value_name = "MODE")]
     mode: Option<Mode>,
 

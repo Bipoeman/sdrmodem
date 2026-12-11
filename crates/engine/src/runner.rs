@@ -1003,7 +1003,7 @@ impl DeviceRunner {
             }
             let range = c.cfg.afc_range.abs();
             c.afc_shift = (c.afc_shift + 0.25 * err).clamp(-range, range);
-            c.rx.set_offset(c.freq + c.afc_shift - center);
+            c.rx.afc_retune(c.freq + c.afc_shift - center);
         }
     }
 

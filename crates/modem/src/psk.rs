@@ -4,14 +4,23 @@
 //! (cubic interpolation) → per-symbol FLL (M-th power of the symbol-to-symbol phase change)
 //! + Costas loop (coherent BPSK) → soft bits.
 //!
+//! Optional coarse carrier acquisition ([`PskDemod::set_acquisition`]): while not locked, every
+//! ~64 symbols the M-th power of the input (which strips the modulation) is FFT'd; a clear spectral
+//! line at M × offset anywhere in the search window sets the NCO directly, and the FLL / Costas
+//! loop take over from there. This lets a burst lock within its preamble even when the carrier is
+//! kHz away from the nominal frequency (cheap crystals, residual Doppler).
+//!
 //! - Coherent BPSK: soft bit = in-phase component. The 180° ambiguity is harmless for AX.25
 //!   (NRZI and the self-synchronising G3RUH descrambler absorb it).
 //! - Differential QPSK, V.26 alternative B (Dire Wolf's 2400 bit/s mode): each dibit (first bit
 //!   most significant) adds Gray(00→0°, 01→90°, 11→180°, 10→270°) + 45° of phase.
 
+use std::sync::Arc;
+
 use dsp::design::{root_raised_cosine, Window};
 use dsp::fir::Fir;
 use dsp::C32;
+use rustfft::{Fft, FftPlanner};
 
 use crate::{ScopeBuf, SoftBit};
 
@@ -83,7 +92,22 @@ pub struct PskDemod {
     floor: f32,
     /// Largest carrier offset the loops may pull to (rad/sample).
     max_freq: f64,
+    acq: Option<Acquisition>,
     scope: ScopeBuf,
+}
+
+/// Peak-to-mean ratio of the M-th power spectrum line required to accept an estimate.
+/// Noise alone peaks at ≈ ln(bins) ≈ 6–7; 15 keeps false triggers to roughly one per hour.
+const ACQ_THRESHOLD: f32 = 15.0;
+
+/// FFT-based coarse carrier acquisition on the M-th power of the input.
+struct Acquisition {
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    buf: Vec<C32>,
+    scratch: Vec<C32>,
+    /// Search half-width in FFT bins of the M-th power spectrum.
+    max_bin: usize,
 }
 
 impl PskDemod {
@@ -116,6 +140,7 @@ impl PskDemod {
             lock: 0.0,
             floor: f32::MAX,
             max_freq: std::f64::consts::TAU * 0.3 * p.symbol_rate / fs,
+            acq: None,
             scope: ScopeBuf::default(),
         }
     }
@@ -133,6 +158,91 @@ impl PskDemod {
     /// Limit the carrier search/track range to ±`hz`.
     pub fn set_max_offset(&mut self, hz: f64) {
         self.max_freq = std::f64::consts::TAU * hz / self.sample_rate();
+    }
+
+    /// Enable or disable coarse FFT carrier acquisition over the whole ±max-offset window
+    /// (see [`Self::set_max_offset`]; call that first). For order M the unambiguous range is
+    /// limited to ±0.45·fs/M.
+    pub fn set_acquisition(&mut self, on: bool) {
+        if !on {
+            self.acq = None;
+            return;
+        }
+        let fs = self.sample_rate();
+        let m = self.p.order as f64;
+        // ~64 symbols per estimate: enough line SNR at low Eb/N0, short enough for a preamble.
+        let n = ((64.0 * self.sps) as usize)
+            .next_power_of_two()
+            .clamp(256, 8192);
+        let search_hz = (self.max_freq * fs / std::f64::consts::TAU).min(0.45 * fs / m);
+        let max_bin = ((m * search_hz * n as f64 / fs) as usize).min(n / 2 - 2);
+        let fft = FftPlanner::new().plan_fft_forward(n);
+        let scratch = vec![C32::default(); fft.get_inplace_scratch_len()];
+        let window = (0..n)
+            .map(|i| (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos()) as f32)
+            .collect();
+        self.acq = Some(Acquisition {
+            fft,
+            window,
+            buf: Vec::with_capacity(n),
+            scratch,
+            max_bin,
+        });
+    }
+
+    /// Shift the tracked carrier by `hz` (e.g. after the channel itself was retuned by -`hz`,
+    /// so that the total correction stays the same).
+    pub fn shift_freq(&mut self, hz: f64) {
+        self.freq += std::f64::consts::TAU * hz / self.sample_rate();
+    }
+
+    /// Run one acquisition over the buffered M-th power block.
+    fn acquire(&mut self) {
+        let Some(a) = self.acq.as_mut() else { return };
+        let n = a.buf.len();
+        // Only while searching: never disturb a locked carrier mid-frame.
+        if self.lock >= 0.5 {
+            a.buf.clear();
+            return;
+        }
+        for (x, w) in a.buf.iter_mut().zip(&a.window) {
+            *x *= *w;
+        }
+        a.fft.process_with_scratch(&mut a.buf, &mut a.scratch);
+        let pw = |k: isize| a.buf[k.rem_euclid(n as isize) as usize].norm_sqr();
+        let mb = a.max_bin as isize;
+        let (mut best, mut best_p, mut sum) = (0isize, 0f32, 0f32);
+        for k in -mb..=mb {
+            let p = pw(k);
+            sum += p;
+            if p > best_p {
+                best_p = p;
+                best = k;
+            }
+        }
+        let mean = sum / (2 * mb + 1) as f32;
+        if best_p > ACQ_THRESHOLD * mean && mean > 0.0 {
+            // Parabolic interpolation on log power (Hann window).
+            let (l, c, r) = (
+                pw(best - 1).max(1e-30).ln(),
+                best_p.ln(),
+                pw(best + 1).max(1e-30).ln(),
+            );
+            let den = l - 2.0 * c + r;
+            let delta = if den.abs() > 1e-12 {
+                (0.5 * (l - r) / den).clamp(-0.5, 0.5)
+            } else {
+                0.0
+            };
+            let m = self.p.order as f64;
+            // Line at M·f (cycles/sample) → carrier in rad/sample.
+            let f = std::f64::consts::TAU * (best as f64 + delta as f64) / n as f64 / m;
+            let bin = std::f64::consts::TAU / n as f64 / m;
+            if (f - self.freq).abs() > bin {
+                self.freq = f.clamp(-self.max_freq, self.max_freq);
+            }
+        }
+        a.buf.clear();
     }
 
     /// True while a signal is present above the noise floor.
@@ -241,7 +351,14 @@ impl PskDemod {
 
     /// Feed complex baseband samples (carrier near 0 Hz).
     pub fn process(&mut self, input: &[C32], out: &mut Vec<SoftBit>) {
+        let m = self.p.order as i32;
         for &x in input {
+            if let Some(a) = self.acq.as_mut() {
+                a.buf.push(x.powi(m));
+                if a.buf.len() == a.window.len() {
+                    self.acquire();
+                }
+            }
             let rot = C32::from_polar(1.0, -self.phase as f32);
             self.phase += self.freq;
             if self.phase > std::f64::consts::PI {
@@ -384,6 +501,18 @@ mod tests {
     /// Modulate random bits with a carrier/clock offset and check the bit error count after
     /// convergence (accounting for the expected delay / polarity).
     fn ber(p: PskParams, fs: f64, freq_off: f64, coherent_ambiguity: bool) -> f64 {
+        ber_opts(p, fs, freq_off, coherent_ambiguity, None, 3000)
+    }
+
+    /// `acq`: enable acquisition with this search range (Hz); `from`: first bit scored.
+    fn ber_opts(
+        p: PskParams,
+        fs: f64,
+        freq_off: f64,
+        coherent_ambiguity: bool,
+        acq: Option<f64>,
+        from: usize,
+    ) -> f64 {
         let bits = rng_bits(6000, 0x1234_5678);
         let mut iq = Vec::new();
         let mut m = PskMod::new(fs * 1.0001, p); // 100 ppm clock error
@@ -396,6 +525,10 @@ mod tests {
             .map(|(n, x)| *x * C32::from_polar(1.0, (w * n as f64) as f32))
             .collect();
         let mut d = PskDemod::new(fs, p);
+        if let Some(hz) = acq {
+            d.set_max_offset(hz);
+            d.set_acquisition(true);
+        }
         let mut soft = Vec::new();
         d.process(&iq, &mut soft);
         let hard: Vec<u8> = soft.iter().map(|&s| (s > 0.0) as u8).collect();
@@ -407,13 +540,13 @@ mod tests {
                     continue;
                 }
                 let n = hard.len().min(bits.len() + lag);
-                if n < 3000 + lag {
+                if n < from + lag {
                     continue;
                 }
-                let errs = (3000..n - lag)
+                let errs = (from..n - lag)
                     .filter(|&i| hard[i + lag] ^ inv != bits[i])
                     .count();
-                best = best.min(errs as f64 / (n - lag - 3000) as f64);
+                best = best.min(errs as f64 / (n - lag - from) as f64);
             }
         }
         best
@@ -429,5 +562,63 @@ mod tests {
     fn dqpsk_v26b_locks() {
         let b = ber(PskParams::V26B, 9600.0, 40.0, false);
         assert!(b < 1e-3, "BER {b}");
+    }
+
+    #[test]
+    fn bpsk_acquires_large_offset_quickly() {
+        for off in [-1800.0, -700.0, 400.0, 1500.0] {
+            // Scored from bit 300 (0.25 s at 1200 Bd): lock must happen inside a preamble.
+            let b = ber_opts(
+                PskParams::bpsk(1200.0),
+                9600.0,
+                off,
+                true,
+                Some(2000.0),
+                300,
+            );
+            assert!(b < 1e-3, "offset {off}: BER {b}");
+            // Without acquisition the loops cannot pull this far.
+            if off.abs() > 1000.0 {
+                let b = ber_opts(PskParams::bpsk(1200.0), 9600.0, off, true, None, 300);
+                assert!(
+                    b > 0.05,
+                    "offset {off} decoded without acquisition: BER {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn acquisition_rarely_triggers_on_noise() {
+        use rand::{Rng, SeedableRng};
+        let fs = 9600.0;
+        let mut d = PskDemod::new(fs, PskParams::bpsk(1200.0));
+        d.set_max_offset(2000.0);
+        d.set_acquisition(true);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        let mut soft = Vec::new();
+        let mut jumps = 0;
+        let mut last = d.freq_offset();
+        // 10 minutes of complex Gaussian noise, in 0.1 s chunks.
+        for _ in 0..6000 {
+            let chunk: Vec<C32> = (0..960)
+                .map(|_| {
+                    let (u1, u2): (f32, f32) = (rng.gen::<f32>().max(1e-12), rng.gen());
+                    let r = (-2.0 * u1.ln()).sqrt();
+                    C32::from_polar(r, std::f32::consts::TAU * u2)
+                })
+                .collect();
+            soft.clear();
+            d.process(&chunk, &mut soft);
+            let f = d.freq_offset();
+            if (f - last).abs() > 100.0 {
+                jumps += 1;
+            }
+            last = f;
+        }
+        assert!(
+            jumps <= 3,
+            "{jumps} false acquisitions in 10 minutes of noise"
+        );
     }
 }

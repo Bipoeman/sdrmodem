@@ -3230,6 +3230,7 @@ version = "0.1.0"
 dependencies = [
  "num-complex",
  "rand",
+ "rustfft",
  "sdrmodem-dsp",
  "sdrmodem-framing",
 ]
