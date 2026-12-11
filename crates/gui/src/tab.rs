@@ -841,10 +841,8 @@ impl Tab {
                 cols[0].strong("RX");
                 self.scope_ui(&mut cols[0]);
                 cols[1].strong("TX channels");
-                let n = self.cfg.channels.len();
-                for i in 0..n {
+                for (i, ch) in self.cfg.channels.iter_mut().enumerate() {
                     let cst = st.channels.get(i).filter(|_| running).cloned();
-                    let ch = &mut self.cfg.channels[i];
                     let name = ch.name.clone().unwrap_or_else(|| format!("ch{i}"));
                     egui::Frame::group(cols[1].style()).show(&mut cols[1], |ui| {
                         ui.horizontal(|ui| {
