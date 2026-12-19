@@ -129,12 +129,25 @@ pub const DEFAULT_RATE: f64 = 2_400_000.0;
 /// TX LO sits this far below the TX frequency so LO leakage stays off the signal.
 pub const TX_IF: f64 = 100_000.0;
 
-/// USB-attached Plutos (network ones are reached by URI, default ip:192.168.2.1).
+/// Plutos found by libiio on USB and on the network (mDNS, ~1 s). Network ones are listed by
+/// IP address (`ip:192.168.2.1`) rather than `ip:pluto.local`, which not every system resolves.
+/// For a network context, `ip:<address>` from the description ("192.168.2.1 (Analog …)").
+fn ip_uri(uri: &str, desc: &str) -> String {
+    if uri.starts_with("ip:") {
+        if let Some(addr) = desc.split_whitespace().next() {
+            if addr.parse::<std::net::IpAddr>().is_ok() {
+                return format!("ip:{addr}");
+            }
+        }
+    }
+    uri.to_string()
+}
+
 pub fn list() -> Result<Vec<DeviceListing>> {
     let api = api()?;
     let mut out = Vec::new();
     unsafe {
-        let sc = (api.create_scan_context)(cs("usb").as_ptr(), 0);
+        let sc = (api.create_scan_context)(cs("usb:ip").as_ptr(), 0);
         if sc.is_null() {
             return Ok(out);
         }
@@ -148,6 +161,7 @@ pub fn list() -> Result<Vec<DeviceListing>> {
             let desc = CStr::from_ptr((api.context_info_get_description)(info))
                 .to_string_lossy()
                 .to_string();
+            let uri = ip_uri(&uri, &desc);
             if desc.to_ascii_lowercase().contains("pluto")
                 || desc.contains("9363")
                 || desc.contains("9364")
