@@ -85,8 +85,11 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 
 ### P3 — Transmit + Gpredict control
 
-- [x] Pluto clone backend (libiio, loaded at runtime): RX + TX, full duplex, TX attenuation, RX gain/AGC, RF bandwidth, 70 MHz–6 GHz, TX LO powered down when idle, TX LO follows channel TX frequency (100 kHz IF) — *untested on hardware*
-- [ ] Pluto: sample-rate change while running (currently needs a restart on TX-capable devices)
+- [x] Pluto clone backend (libiio, loaded at runtime): RX + TX, full duplex, TX attenuation, RX gain/AGC, RF bandwidth, 70 MHz–6 GHz, TX LO powered down when idle, TX LO follows channel TX frequency (100 kHz IF) — verified on a Pluto Rev.B clone (AD9364, fw v0.38) over ip:: RX 5/5, TX 5/5 (Airspy), Dire Wolf decodes the on-air recording 5/5
+- [x] Pluto TX: each transmission preloaded as one cyclic DMA buffer (block streaming underflowed over the network link: 0.3–6 ms gaps); >8 M samples falls back to streaming
+- [x] Pluto discovery over the network (libiio usb:ip scan) + hint when a USB Pluto is not accessible (udev rule)
+- [x] Sample-rate change while running on TX-capable devices (TX worker's sink is swapped) — verified on the Pluto: 2.4→1.2 MS/s, then RX 3/3 and TX decoded by the Airspy
+- [ ] Pluto over ip: each transmission's upload (~0.5 s for a 0.65 s packet at 2.4 MS/s) costs ~15 ms of RX samples (full duplex); over usb: or at a lower rate this is smaller
 - [x] Modulators for all P0–P2 modes (AFSK incl. HF USB, G3RUH FSK, GFSK/GMSK, SX127x) → audio or FM/SSB IQ
 - [x] Framers: AX.25/HDLC (TXDELAY flags, TXTAIL), FX.25 TX, IL2P TX, SX127x — Dire Wolf decodes 80/80 (`--test interop`)
 - [x] Independent RX and TX mode/baud per channel (`[device.channel.tx] mode`)
@@ -110,7 +113,7 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [x] Interop: sdrmodem TX → Dire Wolf decodes 80/80 (AFSK 1200/300, G3RUH 4800/9600, FX.25, IL2P)
 - [ ] Interop with SoundModem / a hardware TNC; Gpredict + Hamlib `rigctl` against the rigctld server
 - **Done when:** a Pluto-clone transmission is decoded by Dire Wolf, and Gpredict tunes RX/TX during a pass.
-  Status: implemented and verified without RF (TX file → Dire Wolf; scripted rigctld client). **Pending your hardware:** Pluto on-air test, Gpredict pass.
+  Status: ✅ Pluto part done (2026-12-19: on-air AFSK from the Pluto clone decoded by Dire Wolf 5/5 and by sdrmodem + Airspy 5/5). **Pending your hardware:** Gpredict pass.
 
 ### P4 — PSK
 

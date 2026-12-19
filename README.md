@@ -63,9 +63,15 @@ reference recordings, made with its `gen_packets` tool:
 - AFC is available per channel.
 - The GUI has an eye-diagram scope.
 
-**P3 (transmit and Gpredict) is implemented. On-air tests are pending your hardware.**
+**P3 (transmit and Gpredict) is implemented.** Pluto transmit is verified on air (a Pluto+
+clone's AFSK packets decode 5/5 in Dire Wolf); a Gpredict pass is still to be tested.
 
 - **Pluto clones:** receive and transmit, including full duplex.
+  - Reached over their network link (`ip:192.168.2.1`, listed by `--list-devices`) or USB.
+    On Linux, USB access needs Analog Devices' udev rule (`53-adi-plutosdr-usb.rules`);
+    `--list-devices` says so when a USB Pluto can't be opened.
+  - Each transmission is uploaded to the Pluto's memory before it is keyed (≈0.5 s for a
+    typical packet), so the network link can't starve the transmitter.
 - **TX path:** KISS clients' frames are sent in every receive mode.
 - **Framing:** AX.25, FX.25 or IL2P.
 - **Channel access:** TNC-style (TXDELAY / PERSIST / SLOTTIME / TXTAIL, also settable by KISS commands).

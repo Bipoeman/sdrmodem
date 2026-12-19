@@ -567,8 +567,6 @@ impl DeviceRunner {
             EngineCmd::SetSampleRate(rate) => {
                 if self.control.is_none() {
                     err("sample rate can only be changed on live devices".into());
-                } else if self.tx_worker.is_some() && self.cfg.tx_file.is_none() {
-                    err("stop and restart the device to change the sample rate of a TX-capable device".into());
                 } else if let Err(e) = self.reopen_with_rate(rate) {
                     err(format!("sample rate change failed: {e:#}"));
                 }
@@ -667,28 +665,62 @@ impl DeviceRunner {
         true
     }
 
+    /// Hand the TX worker a new sink and wait until the old one has been dropped (the worker
+    /// finishes a transmission in progress first, bounded by the TX watchdog).
+    fn swap_tx_sink(&mut self, sink: Box<dyn device::tx::TxSink>) -> Result<()> {
+        let Some(req) = &self.tx_req else {
+            return Ok(());
+        };
+        let (done, wait) = std::sync::mpsc::sync_channel(1);
+        req.send(TxRequest::SwapSink { sink, done })
+            .map_err(|_| anyhow::anyhow!("TX worker has stopped"))?;
+        wait.recv_timeout(Duration::from_secs(30))
+            .map_err(|_| anyhow::anyhow!("TX worker did not release the transmitter"))?;
+        Ok(())
+    }
+
     fn reopen_with_rate(&mut self, rate: f64) -> Result<()> {
         let mut cfg = self.current_config();
         cfg.sample_rate = Some(rate);
+        // A device transmitter owned by the TX worker must be released too (it holds the same
+        // device handle); file TX sinks are independent of the device and stay.
+        let device_tx = self.tx_worker.is_some() && self.cfg.tx_file.is_none();
+        if device_tx {
+            self.swap_tx_sink(Box::new(device::tx::UnavailableSink {
+                rate: self.info.sample_rate,
+                center: self.center(),
+            }))?;
+        }
         // Close the old device first: the USB device can only be opened once.
         let placeholder: Box<dyn SampleSource> = Box::new(NullSource(self.info.clone()));
         drop(std::mem::replace(&mut self.source, placeholder));
         self.control = None;
-        let (source, control, _tx) = match open_source(&cfg) {
+        let (source, control, tx) = match open_source(&cfg) {
             Ok(x) => x,
             Err(e) => {
                 // Try to get back to the previous rate.
                 let mut old = cfg.clone();
                 old.sample_rate = Some(self.info.sample_rate);
-                let (s, c, _) = open_source(&old)
+                let (s, c, tx) = open_source(&old)
                     .context("could not reopen the device at the previous rate")?;
                 self.source = s;
                 self.control = c;
+                if let (true, Some(tx)) = (device_tx, tx) {
+                    self.swap_tx_sink(tx)?;
+                }
                 return Err(e);
             }
         };
         self.source = source;
         self.control = control;
+        if device_tx {
+            match tx {
+                Some(tx) => self.swap_tx_sink(tx)?,
+                None => {
+                    tracing::warn!(device = %self.name, "device reopened without a transmitter")
+                }
+            }
+        }
         self.info = self.source.info();
         self.cfg.sample_rate = Some(self.info.sample_rate);
         let rebuilt: Vec<ChannelRx> = self

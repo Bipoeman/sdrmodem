@@ -60,6 +60,13 @@ pub enum TxRequest {
         shared: Arc<TxShared>,
     },
     RemoveChannel(usize),
+    /// Replace the device's TX sink (device reopened, e.g. new sample rate). The old sink is
+    /// dropped (transmitter off, handles released) before `done` is signalled. Handled between
+    /// transmissions, never during one.
+    SwapSink {
+        sink: Box<dyn TxSink>,
+        done: std::sync::mpsc::SyncSender<()>,
+    },
     Stop,
 }
 
@@ -471,6 +478,10 @@ fn run_worker(mut s: TxSetup, rx: Receiver<TxRequest>) {
                     queue: VecDeque::new(),
                     next_try: Instant::now(),
                 });
+            }
+            Ok(TxRequest::SwapSink { sink, done }) => {
+                drop(std::mem::replace(&mut s.sink, sink));
+                let _ = done.send(());
             }
             Ok(TxRequest::RemoveChannel(i)) => {
                 if i < chans.len() {

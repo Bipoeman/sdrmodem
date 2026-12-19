@@ -143,6 +143,29 @@ fn ip_uri(uri: &str, desc: &str) -> String {
     uri.to_string()
 }
 
+/// A Pluto on USB that libiio could not list is almost always a permissions problem
+/// (Linux: no udev rule). Returns a note for `--list-devices`.
+pub fn usb_access_hint() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let dirs = std::fs::read_dir("/sys/bus/usb/devices").ok()?;
+        for d in dirs.flatten() {
+            let read = |f: &str| std::fs::read_to_string(d.path().join(f)).unwrap_or_default();
+            if read("idVendor").trim() == "0456"
+                && matches!(read("idProduct").trim(), "b673" | "b672")
+            {
+                return Some(
+                    "pluto: a Pluto is plugged in on USB but libiio cannot open it (permissions). \
+                     It still works over its network link (ip:192.168.2.1); for usb: access install \
+                     Analog Devices' udev rule 53-adi-plutosdr-usb.rules and replug"
+                        .into(),
+                );
+            }
+        }
+    }
+    None
+}
+
 pub fn list() -> Result<Vec<DeviceListing>> {
     let api = api()?;
     let mut out = Vec::new();
@@ -162,6 +185,7 @@ pub fn list() -> Result<Vec<DeviceListing>> {
                 .to_string_lossy()
                 .to_string();
             let uri = ip_uri(&uri, &desc);
+            let desc = desc.trim_end_matches(", serial=").to_string();
             if desc.to_ascii_lowercase().contains("pluto")
                 || desc.contains("9363")
                 || desc.contains("9364")

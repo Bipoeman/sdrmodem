@@ -110,6 +110,12 @@ pub fn list_devices() -> (Vec<DeviceListing>, Vec<String>) {
             Err(e) => problems.push(format!("{kind}: {e}")),
         }
     }
+    if !found
+        .iter()
+        .any(|d| d.kind == "pluto" && d.serial.starts_with("usb:"))
+    {
+        problems.extend(pluto::usb_access_hint());
+    }
     (found, problems)
 }
 

@@ -33,6 +33,38 @@ pub trait TxSink: Send {
     fn key_down(&mut self) -> Result<()>;
 }
 
+/// Placeholder sink that refuses to transmit (used while a device is being reopened).
+pub struct UnavailableSink {
+    pub rate: f64,
+    pub center: f64,
+}
+
+impl TxSink for UnavailableSink {
+    fn kind(&self) -> TxKind {
+        TxKind::Iq
+    }
+    fn sample_rate(&self) -> f64 {
+        self.rate
+    }
+    fn center(&self) -> f64 {
+        self.center
+    }
+    fn key_up(&mut self) -> Result<()> {
+        Err(crate::DeviceError::Config(
+            "transmitter unavailable while the device is reopened".into(),
+        ))
+    }
+    fn write_iq(&mut self, _iq: &[C32]) -> Result<()> {
+        Ok(())
+    }
+    fn write_audio(&mut self, _audio: &[f32]) -> Result<()> {
+        Ok(())
+    }
+    fn key_down(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
 enum Writer {
     Wav(hound::WavWriter<BufWriter<File>>),
     Cf32(BufWriter<File>),
