@@ -14,12 +14,6 @@ use crate::audio::AudioOut;
 use crate::packets::{Packet, PacketLog};
 use crate::tab::{kind_label, kind_str, Tab, KINDS};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Direction {
-    Rx,
-    Tx,
-}
-
 pub struct SdrApp {
     tabs: Vec<Tab>,
     active: usize,
@@ -36,8 +30,9 @@ pub struct SdrApp {
     // Audio.
     audio: Option<(AudioOut, usize, usize)>,
     volume: f32,
-    // RX/TX selector.
-    direction: Direction,
+    // TX pane (split view).
+    /// TX pane open beside the RX view (like a split editor).
+    tx_pane: bool,
     tab_rects: Vec<egui::Rect>,
 }
 
@@ -65,7 +60,7 @@ impl SdrApp {
             averaging: 0.6,
             audio: None,
             volume: 0.5,
-            direction: Direction::Rx,
+            tx_pane: false,
             tab_rects: Vec::new(),
         };
         match initial {
@@ -336,53 +331,28 @@ impl SdrApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.rxtx_selector(ui);
+                self.tx_pane_toggle(ui);
                 self.tx_indicator(ui);
             });
         });
     }
 
-    /// RX/TX view selector (arming is on the TX indicator / in the TX view: a click on a menu
-    /// item closes the menu, so a double-click there can never arrive).
-    fn rxtx_selector(&mut self, ui: &mut egui::Ui) {
-        let label = match self.direction {
-            Direction::Rx => "RX v",
-            Direction::Tx => "TX v",
-        };
+    /// Opens / closes the TX pane beside the RX view.
+    fn tx_pane_toggle(&mut self, ui: &mut egui::Ui) {
         let tab = self.tabs.get(self.active);
-        let can_tx = tab.is_some_and(|t| t.running() && t.status.can_tx);
-        let armed = tab.is_some_and(|t| t.status.tx_armed);
-        ui.menu_button(label, |ui| {
-            let rx = ui
-                .selectable_label(self.direction == Direction::Rx, "RX  receive")
-                .on_hover_text("Receive view: spectrum, waterfall, channels");
-            if rx.clicked() {
-                self.direction = Direction::Rx;
-            }
-            let state = if !can_tx {
-                "(no TX device)"
-            } else if armed {
-                "(ARMED)"
-            } else {
-                "(disarmed)"
-            };
-            let text = RichText::new(format!("TX  transmit {state}")).color(if armed {
-                Color32::from_rgb(255, 90, 80)
-            } else {
-                ui.visuals().text_color()
-            });
-            let tx = ui.add(egui::Button::selectable(self.direction == Direction::Tx, text));
-            let tip = if can_tx {
-                "Show the TX view. Arm transmit by double-clicking the TX indicator next to this menu"
-            } else {
-                "Show the TX view. This device cannot transmit (needs a Pluto, or tx_file for testing)."
-            };
-            if tx.on_hover_text(tip).clicked() {
-                self.direction = Direction::Tx;
-            }
-        })
-        .response
-        .on_hover_text("Select receive or transmit view");
+        let can_tx = tab.is_some_and(|t| {
+            t.status.can_tx || t.cfg.kind == DeviceKind::Pluto || t.cfg.tx_file.is_some()
+        });
+        let r = ui.selectable_label(self.tx_pane, "TX pane").on_hover_text(if self.tx_pane {
+            "Close the transmit pane"
+        } else if can_tx {
+            "Open the transmit pane beside the spectrum (drag its edge to resize)"
+        } else {
+            "Open the transmit pane. This device cannot transmit (needs a Pluto, or TX to file for testing)"
+        });
+        if r.clicked() {
+            self.tx_pane = !self.tx_pane;
+        }
     }
 
     /// Always-visible TX state of the active tab.
@@ -668,13 +638,34 @@ impl eframe::App for SdrApp {
                 });
             });
 
+        if self.tx_pane {
+            let width = ui.available_width();
+            egui::Panel::right("tx_pane")
+                .resizable(true)
+                .default_size((width * 0.4).max(360.0))
+                .min_size(300.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("✕")
+                                .on_hover_text("Close the TX pane")
+                                .clicked()
+                            {
+                                self.tx_pane = false;
+                            }
+                        });
+                    });
+                    match self.tabs.get_mut(self.active) {
+                        Some(tab) => tab.tx_view(ui),
+                        None => {
+                            ui.label("No tabs.");
+                        }
+                    }
+                });
+        }
+
         egui::CentralPanel::default().show(ui, |ui| {
-            if self.direction == Direction::Tx {
-                if let Some(tab) = self.tabs.get_mut(self.active) {
-                    tab.tx_view(ui);
-                }
-                return;
-            }
             if let Some(tab) = self.tabs.get_mut(self.active) {
                 let iq = tab.status.iq;
                 let channels = tab.status.channels.clone();

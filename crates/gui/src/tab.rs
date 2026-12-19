@@ -28,7 +28,7 @@ pub struct Tab {
     scope_for: Option<usize>,
     scope_points: Vec<[f32; 2]>,
     scope_constellation: bool,
-    /// TX view state.
+    /// TX pane state.
     beacon: String,
     beacon_channel: usize,
     ranges_text: String,
@@ -153,7 +153,7 @@ impl Tab {
         self.scope_for = None;
         self.error = None;
         let mut cfg = self.cfg.clone();
-        // Safety: a tab always starts disarmed in the GUI; arm explicitly (TX indicator / TX view).
+        // Safety: a tab always starts disarmed in the GUI; arm explicitly (TX indicator / TX pane).
         cfg.tx_armed = false;
         if cfg.name.is_none() {
             cfg.name = Some(kind_label(cfg.kind).to_lowercase());
@@ -819,7 +819,7 @@ fn parse_ranges(t: &str) -> Option<Vec<[f64; 2]>> {
 }
 
 impl Tab {
-    /// TX view: device TX setup, per-channel TX settings, beacon, RX eye + TX state side by side.
+    /// TX pane (shown beside the RX view): device TX setup, per-channel TX settings, beacon.
     pub fn tx_view(&mut self, ui: &mut egui::Ui) {
         let running = self.running();
         let st = self.status.clone();
@@ -883,15 +883,13 @@ impl Tab {
             });
             ui.add_space(6.0);
 
-            ui.columns(2, |cols| {
-                // Left: RX eye (scope) — right: per-channel TX.
-                cols[0].strong("RX");
-                self.scope_ui(&mut cols[0]);
-                cols[1].strong("TX channels");
+            // Per-channel TX (the pane sits beside the RX spectrum, so it is a single column).
+            ui.strong("TX channels");
+            {
                 for (i, ch) in self.cfg.channels.iter_mut().enumerate() {
                     let cst = st.channels.get(i).filter(|_| running).cloned();
                     let name = ch.name.clone().unwrap_or_else(|| format!("ch{i}"));
-                    egui::Frame::group(cols[1].style()).show(&mut cols[1], |ui| {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let on_air = cst.as_ref().is_some_and(|s| s.tx_active);
                             dot(ui, if on_air { Color32::from_rgb(255, 60, 50) } else { Color32::from_gray(70) });
@@ -955,7 +953,7 @@ impl Tab {
                         });
                     });
                 }
-            });
+            }
 
             ui.separator();
             ui.horizontal(|ui| {
