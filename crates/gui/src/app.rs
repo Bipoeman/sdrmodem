@@ -342,7 +342,8 @@ impl SdrApp {
         });
     }
 
-    /// RX/TX selector: click selects the view; double-click on TX arms/disarms transmit.
+    /// RX/TX view selector (arming is on the TX indicator / in the TX view: a click on a menu
+    /// item closes the menu, so a double-click there can never arrive).
     fn rxtx_selector(&mut self, ui: &mut egui::Ui) {
         let label = match self.direction {
             Direction::Rx => "RX v",
@@ -351,7 +352,6 @@ impl SdrApp {
         let tab = self.tabs.get(self.active);
         let can_tx = tab.is_some_and(|t| t.running() && t.status.can_tx);
         let armed = tab.is_some_and(|t| t.status.tx_armed);
-        let mut toggle = false;
         ui.menu_button(label, |ui| {
             let rx = ui
                 .selectable_label(self.direction == Direction::Rx, "RX  receive")
@@ -373,28 +373,21 @@ impl SdrApp {
             });
             let tx = ui.add(egui::Button::selectable(self.direction == Direction::Tx, text));
             let tip = if can_tx {
-                "Click: show the TX view. Double-click: arm / disarm transmit for this tab."
+                "Show the TX view. Arm transmit by double-clicking the TX indicator next to this menu"
             } else {
-                "Click: show the TX view. This device cannot transmit (needs a Pluto, or tx_file for testing)."
+                "Show the TX view. This device cannot transmit (needs a Pluto, or tx_file for testing)."
             };
-            let tx = tx.on_hover_text(tip);
-            if tx.double_clicked() && can_tx {
-                toggle = true;
-            } else if tx.clicked() {
+            if tx.on_hover_text(tip).clicked() {
                 self.direction = Direction::Tx;
             }
         })
         .response
         .on_hover_text("Select receive or transmit view");
-        if toggle {
-            if let Some(t) = self.tabs.get_mut(self.active) {
-                t.send(EngineCmd::SetTxArmed(!armed));
-            }
-        }
     }
 
     /// Always-visible TX state of the active tab.
-    fn tx_indicator(&self, ui: &mut egui::Ui) {
+    /// Double-click toggles arming (a deliberate action; a single click does nothing).
+    fn tx_indicator(&mut self, ui: &mut egui::Ui) {
         let Some(t) = self.tabs.get(self.active) else {
             return;
         };
@@ -408,7 +401,8 @@ impl SdrApp {
         } else {
             ("TX off", Color32::from_gray(60))
         };
-        egui::Frame::new()
+        let armed = t.status.tx_armed;
+        let r = egui::Frame::new()
             .fill(fill)
             .corner_radius(4)
             .inner_margin(egui::Margin::symmetric(8, 2))
@@ -416,9 +410,18 @@ impl SdrApp {
                 ui.label(RichText::new(text).strong().color(Color32::WHITE))
             })
             .response
-            .on_hover_text(
-                "Transmit state of this tab. Double-click TX in the RX/TX menu to arm or disarm.",
-            );
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if armed {
+                "Transmit is ARMED for this tab. Double-click to disarm."
+            } else {
+                "Transmit is off for this tab. Double-click to arm."
+            });
+        if r.double_clicked() {
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                t.send(EngineCmd::SetTxArmed(!armed));
+            }
+        }
     }
 
     fn profile_menu(&mut self, ui: &mut egui::Ui) {

@@ -153,7 +153,7 @@ impl Tab {
         self.scope_for = None;
         self.error = None;
         let mut cfg = self.cfg.clone();
-        // Safety: a tab always starts disarmed in the GUI; arm explicitly (double-click TX).
+        // Safety: a tab always starts disarmed in the GUI; arm explicitly (TX indicator / TX view).
         cfg.tx_armed = false;
         if cfg.name.is_none() {
             cfg.name = Some(kind_label(cfg.kind).to_lowercase());
@@ -835,9 +835,19 @@ impl Tab {
                 } else if st.tx_armed {
                     ("armed", Color32::from_rgb(230, 170, 60))
                 } else {
-                    ("disarmed — double-click TX in the RX/TX menu to arm", Color32::GRAY)
+                    ("disarmed", Color32::GRAY)
                 };
                 ui.colored_label(c, t);
+                if running && st.can_tx {
+                    let (label, tip) = if st.tx_armed {
+                        ("Disarm", "Stop transmitting from this tab")
+                    } else {
+                        ("Arm transmit", "Allow this tab to transmit (enabled channels, allowed ranges only)")
+                    };
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        self.send(EngineCmd::SetTxArmed(!st.tx_armed));
+                    }
+                }
             });
             ui.separator();
 
