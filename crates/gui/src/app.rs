@@ -12,7 +12,7 @@ use engine::{EngineCmd, EngineEvent};
 
 use crate::audio::AudioOut;
 use crate::packets::{Packet, PacketLog};
-use crate::tab::{kind_label, Tab};
+use crate::tab::{kind_label, kind_str, Tab, KINDS};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Direction {
@@ -75,10 +75,11 @@ impl SdrApp {
             }
             None => {
                 // Open a tab for the first attached SDR, or an RTL-SDR placeholder.
-                let kind = match app.devices.first().map(|d| d.kind) {
-                    Some("airspy") => DeviceKind::Airspy,
-                    _ => DeviceKind::Rtlsdr,
-                };
+                let kind = app
+                    .devices
+                    .first()
+                    .and_then(|d| KINDS.into_iter().find(|&k| kind_str(k) == d.kind))
+                    .unwrap_or(DeviceKind::Rtlsdr);
                 let mut cfg = DeviceConfig::new(kind);
                 cfg.serial = app.devices.first().map(|d| d.serial.clone());
                 app.tabs.push(Tab::new(cfg));
@@ -280,14 +281,10 @@ impl SdrApp {
             self.tab_rects = rects;
             ui.menu_button(RichText::new("+").strong(), |ui| {
                 ui.label(RichText::new("New tab").weak());
-                for k in [DeviceKind::Rtlsdr, DeviceKind::Airspy, DeviceKind::File] {
+                for k in KINDS {
                     if ui.button(kind_label(k)).clicked() {
                         let mut cfg = DeviceConfig::new(k);
-                        let kind_str = if k == DeviceKind::Airspy {
-                            "airspy"
-                        } else {
-                            "rtlsdr"
-                        };
+                        let kind_str = kind_str(k);
                         // Pick an attached device not used by another tab.
                         if k != DeviceKind::File {
                             let used: Vec<Option<String>> =

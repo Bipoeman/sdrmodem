@@ -62,6 +62,24 @@ fn param_to_toml(v: &ParamValue) -> toml::Value {
     }
 }
 
+/// Device kinds offered in the GUI, in menu order.
+pub const KINDS: [DeviceKind; 4] = [
+    DeviceKind::Rtlsdr,
+    DeviceKind::Airspy,
+    DeviceKind::Pluto,
+    DeviceKind::File,
+];
+
+/// Backend name used in device listings (`DeviceListing::kind`).
+pub fn kind_str(k: DeviceKind) -> &'static str {
+    match k {
+        DeviceKind::File => "file",
+        DeviceKind::Rtlsdr => "rtlsdr",
+        DeviceKind::Airspy => "airspy",
+        DeviceKind::Pluto => "pluto",
+    }
+}
+
 pub fn kind_label(k: DeviceKind) -> &'static str {
     match k {
         DeviceKind::File => "File",
@@ -291,8 +309,11 @@ impl Tab {
                 egui::Grid::new("src").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                     ui.label("Type");
                     egui::ComboBox::from_id_salt("kind").selected_text(kind_label(self.cfg.kind)).show_ui(ui, |ui| {
-                        for k in [DeviceKind::Rtlsdr, DeviceKind::Airspy, DeviceKind::File] {
-                            ui.selectable_value(&mut self.cfg.kind, k, kind_label(k));
+                        for k in KINDS {
+                            if ui.selectable_value(&mut self.cfg.kind, k, kind_label(k)).changed() {
+                                // A serial / URI of another backend doesn't apply.
+                                self.cfg.serial = None;
+                            }
                         }
                     });
                     ui.end_row();
@@ -327,14 +348,17 @@ impl Tab {
                             ui.end_row();
                         }
                         kind => {
-                            let kind_str = match kind {
-                                DeviceKind::Airspy => "airspy",
-                                _ => "rtlsdr",
+                            let kind_str = kind_str(kind);
+                            let pluto = kind == DeviceKind::Pluto;
+                            let default_label = if pluto {
+                                format!("default ({})", device::pluto::DEFAULT_URI)
+                            } else {
+                                "first found".into()
                             };
                             ui.label("Device");
-                            let current = self.cfg.serial.clone().unwrap_or_else(|| "first found".into());
+                            let current = self.cfg.serial.clone().unwrap_or_else(|| default_label.clone());
                             egui::ComboBox::from_id_salt("serial").selected_text(current).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.cfg.serial, None, "first found");
+                                ui.selectable_value(&mut self.cfg.serial, None, default_label);
                                 for d in devices.iter().filter(|d| d.kind == kind_str) {
                                     ui.selectable_value(
                                         &mut self.cfg.serial,
@@ -344,6 +368,19 @@ impl Tab {
                                 }
                             });
                             ui.end_row();
+                            if pluto {
+                                ui.label("Address");
+                                let mut uri = self.cfg.serial.clone().unwrap_or_default();
+                                if ui
+                                    .add(egui::TextEdit::singleline(&mut uri).hint_text(device::pluto::DEFAULT_URI))
+                                    .on_hover_text("libiio URI: ip:192.168.2.1 (network) or usb:1.12.5 (USB). Empty = default")
+                                    .changed()
+                                {
+                                    let uri = uri.trim();
+                                    self.cfg.serial = (!uri.is_empty()).then(|| uri.to_string());
+                                }
+                                ui.end_row();
+                            }
                         }
                     }
                 });
