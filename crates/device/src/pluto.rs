@@ -425,17 +425,56 @@ impl Drop for Shared {
     }
 }
 
+/// Longest transmission (samples) sent as one preloaded cyclic buffer (8 M ≈ 3.3 s at 2.4 MS/s,
+/// 32 MB in the Pluto's DMA memory; 77 MB failed on a Pluto+ clone). Longer ones are streamed.
+const MAX_PRELOAD: usize = 8 << 20;
+/// Silence before the waveform in a preloaded buffer: covers the TX LO power-up after the push.
+const PRELOAD_LEAD_S: f64 = 0.02;
+/// Silence after it: the buffer repeats until destroyed, so a late LO power-down only repeats zeros.
+const PRELOAD_TAIL_S: f64 = 0.1;
+
 /// Pluto TX sink: IQ at the shared AD936x sample rate.
+///
+/// A transmission is collected in memory and, at key-down, uploaded as one cyclic DMA buffer
+/// that plays from the Pluto's RAM, with the TX LO powered up only for its duration. Streaming
+/// block by block underflows over the network link (2.4 MS/s TX next to 2.4 MS/s RX leaves no
+/// margin): gaps of 0.3–3 ms every few ms, which corrupt every packet. Transmissions longer
+/// than [`MAX_PRELOAD`] fall back to streaming.
 pub struct PlutoTx {
     shared: Arc<Shared>,
+    /// Streaming buffer (fallback only; destroyed at key-down).
     buf: Ptr,
     block: usize,
     fill: usize,
+    pending: Vec<C32>,
+    streaming: bool,
 }
 
 unsafe impl Send for PlutoTx {}
 
+fn to_dac(x: C32) -> (i16, i16) {
+    // 12-bit DAC, MSB-aligned.
+    (
+        ((x.re.clamp(-1.0, 1.0) * 2047.0) as i16) << 4,
+        ((x.im.clamp(-1.0, 1.0) * 2047.0) as i16) << 4,
+    )
+}
+
 impl PlutoTx {
+    fn lo_power(&self, on: bool) -> Result<()> {
+        self.shared
+            .write_ll(self.shared.h.tx_lo, "powerdown", if on { 0 } else { 1 })
+    }
+
+    fn destroy_buf(&mut self) {
+        if !self.buf.is_null() {
+            if let Ok(api) = api() {
+                unsafe { (api.buffer_destroy)(self.buf) };
+            }
+            self.buf = std::ptr::null_mut();
+        }
+    }
+
     fn push_block(&mut self) -> Result<()> {
         let api = api()?;
         if self.buf.is_null() {
@@ -458,6 +497,89 @@ impl PlutoTx {
         }
         self.fill = 0;
         Ok(())
+    }
+
+    /// Switch to block streaming (transmission too long to preload) and send what is pending.
+    fn start_streaming(&mut self) -> Result<()> {
+        let api = api()?;
+        tracing::warn!(
+            "pluto: transmission longer than {:.1} s; streaming (may underflow over the network link)",
+            MAX_PRELOAD as f64 / self.sample_rate()
+        );
+        let b = unsafe { (api.device_create_buffer)(self.shared.h.txdev, self.block, false) };
+        if b.is_null() {
+            return Err(DeviceError::Driver("pluto: cannot create TX buffer".into()));
+        }
+        self.buf = b;
+        self.fill = 0;
+        self.streaming = true;
+        self.lo_power(true)?;
+        let pending = std::mem::take(&mut self.pending);
+        self.stream(&pending)
+    }
+
+    fn stream(&mut self, iq: &[C32]) -> Result<()> {
+        let api = api()?;
+        for &x in iq {
+            let (i, q) = to_dac(x);
+            unsafe {
+                let start = (api.buffer_start)(self.buf) as *mut i16;
+                *start.add(2 * self.fill) = i;
+                *start.add(2 * self.fill + 1) = q;
+            }
+            self.fill += 1;
+            if self.fill == self.block {
+                self.push_block()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Upload the pending waveform as a cyclic buffer, key the LO for its duration, unkey.
+    fn send_preloaded(&mut self) -> Result<()> {
+        let api = api()?;
+        let rate = self.sample_rate();
+        let lead = (PRELOAD_LEAD_S * rate) as usize;
+        let tail = (PRELOAD_TAIL_S * rate) as usize;
+        let n = self.pending.len();
+        let total = lead + n + tail;
+        let b = unsafe { (api.device_create_buffer)(self.shared.h.txdev, total, true) };
+        if b.is_null() {
+            return Err(DeviceError::Driver(format!(
+                "pluto: cannot create a {total}-sample TX buffer"
+            )));
+        }
+        self.buf = b;
+        unsafe {
+            let start = (api.buffer_start)(b) as *mut i16;
+            std::ptr::write_bytes(start, 0, 2 * total);
+            for (k, &x) in self.pending.iter().enumerate() {
+                let (i, q) = to_dac(x);
+                *start.add(2 * (lead + k)) = i;
+                *start.add(2 * (lead + k) + 1) = q;
+            }
+            let rc = (api.buffer_push)(b);
+            if rc < 0 {
+                self.destroy_buf();
+                return Err(DeviceError::Driver(format!(
+                    "pluto TX push: {}",
+                    errstr(rc as c_int)
+                )));
+            }
+        }
+        // Playback starts when the push returns; the lead silence covers the LO power-up.
+        let t0 = std::time::Instant::now();
+        let r = self.lo_power(true);
+        if r.is_ok() {
+            let dur = (lead + n) as f64 / rate + 0.01;
+            std::thread::sleep(
+                std::time::Duration::from_secs_f64(dur).saturating_sub(t0.elapsed()),
+            );
+        }
+        let down = self.lo_power(false);
+        self.destroy_buf();
+        self.pending.clear();
+        r.and(down)
     }
 }
 
@@ -493,31 +615,20 @@ impl TxSink for PlutoTx {
     }
 
     fn key_up(&mut self) -> Result<()> {
-        let api = api()?;
-        if self.buf.is_null() {
-            let b = unsafe { (api.device_create_buffer)(self.shared.h.txdev, self.block, false) };
-            if b.is_null() {
-                return Err(DeviceError::Driver("pluto: cannot create TX buffer".into()));
-            }
-            self.buf = b;
-        }
-        self.fill = 0;
-        self.shared.write_ll(self.shared.h.tx_lo, "powerdown", 0)
+        // Nothing is radiated yet: samples are collected until key-down (see the type docs).
+        self.destroy_buf();
+        self.pending.clear();
+        self.streaming = false;
+        Ok(())
     }
 
     fn write_iq(&mut self, iq: &[C32]) -> Result<()> {
-        let api = api()?;
-        for x in iq {
-            unsafe {
-                let start = (api.buffer_start)(self.buf) as *mut i16;
-                // 12-bit DAC, MSB-aligned.
-                *start.add(2 * self.fill) = ((x.re.clamp(-1.0, 1.0) * 2047.0) as i16) << 4;
-                *start.add(2 * self.fill + 1) = ((x.im.clamp(-1.0, 1.0) * 2047.0) as i16) << 4;
-            }
-            self.fill += 1;
-            if self.fill == self.block {
-                self.push_block()?;
-            }
+        if self.streaming {
+            return self.stream(iq);
+        }
+        self.pending.extend_from_slice(iq);
+        if self.pending.len() > MAX_PRELOAD {
+            self.start_streaming()?;
         }
         Ok(())
     }
@@ -527,25 +638,30 @@ impl TxSink for PlutoTx {
     }
 
     fn key_down(&mut self) -> Result<()> {
-        if self.fill > 0 {
-            self.push_block()?;
+        if !self.streaming {
+            return self.send_preloaded();
         }
-        // Two blocks of silence so the last samples leave the DAC before the LO goes down.
-        for _ in 0..2 {
-            self.push_block()?;
-        }
-        self.shared.write_ll(self.shared.h.tx_lo, "powerdown", 1)
+        let r = (|| {
+            if self.fill > 0 {
+                self.push_block()?;
+            }
+            // Two blocks of silence so the last samples leave the DAC before the LO goes down.
+            for _ in 0..2 {
+                self.push_block()?;
+            }
+            Ok(())
+        })();
+        let down = self.lo_power(false);
+        self.destroy_buf();
+        self.streaming = false;
+        r.and(down)
     }
 }
 
 impl Drop for PlutoTx {
     fn drop(&mut self) {
-        if let Ok(api) = api() {
-            if !self.buf.is_null() {
-                unsafe { (api.buffer_destroy)(self.buf) };
-            }
-            let _ = self.shared.write_ll(self.shared.h.tx_lo, "powerdown", 1);
-        }
+        let _ = self.lo_power(false);
+        self.destroy_buf();
     }
 }
 
@@ -674,6 +790,8 @@ pub fn open(opts: &LiveOptions) -> Result<OpenedDevice> {
         buf: std::ptr::null_mut(),
         block: 16_384,
         fill: 0,
+        pending: Vec::new(),
+        streaming: false,
     };
     tracing::info!(%uri, rate, center = opts.center_freq, "Pluto streaming (RX), TX ready (LO powered down)");
     let control: Arc<dyn DeviceControl> = Arc::new(Control(shared.clone()));
