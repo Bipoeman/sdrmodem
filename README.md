@@ -107,6 +107,24 @@ SoundModem recording to check against.
   randomizer, and Reed-Solomon in either basis.
 - **Real recordings:** 13 non-AX.25 satellites decode.
 
+## Install
+
+One program serves as both the desktop application (no arguments) and the command-line
+tool (`sdrmodem --headless …`). Downloads are on the
+[Releases](https://github.com/Bipoeman/sdrmodem/releases) page.
+
+| Platform | Download | Install |
+|---|---|---|
+| Linux x86_64 / Raspberry Pi (64-bit) | `sdrmodem-<ver>-linux-*.tar.gz` | unpack, then `./install.sh` (per user, `~/.local`) or `sudo ./install.sh --system` (`/usr/local`, what the systemd unit expects). Adds a menu entry with the icon and the `sdrmodem` command. `./install.sh --uninstall` removes it. |
+| macOS (Apple silicon) | `sdrmodem-<ver>-macos-arm64.tar.gz` | unpack, then `./install.sh`: copies `sdrmodem.app` to Applications and links `/usr/local/bin/sdrmodem`. The app is not notarized; the script clears the download quarantine. |
+| Windows x86_64 | `sdrmodem-<ver>-windows-x86_64-setup.exe` | run it: Start menu entry, optional desktop icon, and `sdrmodem` on PATH. A plain `.zip` is also provided. |
+
+SDR driver libraries are loaded at runtime: install `librtlsdr`, `libairspy` and `libiio`
+(Pluto) from your distribution or Homebrew. On Windows, put `rtlsdr.dll` / `airspy.dll` /
+`libusb-1.0.dll` next to `sdrmodem.exe` and install the WinUSB driver with Zadig.
+
+From a source checkout: `cargo build --release && packaging/linux/install.sh`.
+
 ## Build
 
 Requires Rust 1.95 or newer. On Linux the GUI's audio output also needs the ALSA headers

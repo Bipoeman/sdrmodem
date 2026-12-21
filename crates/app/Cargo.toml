@@ -28,6 +28,10 @@ signal-hook.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 ctrlc.workspace = true
+windows-sys.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
 
 [dev-dependencies]
 kiss.workspace = true

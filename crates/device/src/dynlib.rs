@@ -43,8 +43,10 @@ pub fn candidates(base: &str, unix_versions: &[&str]) -> Vec<String> {
             }
         }
         // Bundled next to the executable in release archives.
+        // Resolve symlinks (a CLI link in /usr/local/bin into sdrmodem.app/Contents/MacOS).
         if let Some(exe_dir) = std::env::current_exe()
             .ok()
+            .map(|p| p.canonicalize().unwrap_or(p))
             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         {
             v.push(

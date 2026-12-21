@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=sdrmodem
+GenericName=SDR Packet Modem
+Comment=SDR packet modem / TNC: AFSK, G3RUH, GMSK, PSK with KISS TCP output
+Exec=sdrmodem
+Icon=sdrmodem
+Terminal=false
+Categories=Network;HamRadio;
+Keywords=SDR;APRS;AX.25;KISS;TNC;packet;radio;satellite;
+StartupWMClass=sdrmodem

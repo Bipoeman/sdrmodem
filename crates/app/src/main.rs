@@ -474,7 +474,24 @@ fn run(cli: Cli) -> Result<()> {
     run_headless(&cli, profile)
 }
 
+/// Windows: the binary is a console program (so the CLI works in a terminal). When the GUI is
+/// started from the Start menu or Explorer, the console window belongs to us alone: release it
+/// so no empty terminal stays open next to the GUI. Started from a terminal, keep it (logs).
+#[cfg(windows)]
+fn detach_console_if_own() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut pids = [0u32; 2];
+    // SAFETY: plain Win32 calls with a valid buffer.
+    unsafe {
+        if GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) == 1 {
+            FreeConsole();
+        }
+    }
+}
+
 fn run_gui(cli: &Cli) -> Result<()> {
+    #[cfg(windows)]
+    detach_console_if_own();
     // With -c or one-off flags the GUI opens those devices; otherwise it starts empty.
     let one_off = cli.device.is_some() || cli.input.is_some();
     let initial = if cli.config.is_some() || one_off {

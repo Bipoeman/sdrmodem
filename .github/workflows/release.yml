@@ -1,8 +1,8 @@
 # Builds release archives when a tag like v0.2.0 is pushed.
 # SDR driver libraries are loaded at runtime:
 #   - Linux: use the distribution packages (librtlsdr, libairspy).
-#   - macOS: librtlsdr/libairspy/libusb from Homebrew are copied next to the binary.
-#   - Windows: place rtlsdr.dll / airspy.dll / libusb-1.0.dll next to sdrmodem.exe
+#   - macOS: sdrmodem.app bundle; librtlsdr/libairspy/libusb/libiio from Homebrew go in Contents/MacOS.
+#   - Windows: zip + Inno Setup installer (Start menu, PATH); place rtlsdr.dll / airspy.dll / libusb-1.0.dll next to sdrmodem.exe
 #     (bundling is a TODO, see TODO.md); install the WinUSB driver with Zadig.
 name: Release
 
@@ -35,25 +35,42 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: Build
         run: cargo build --release --target ${{ matrix.target }} -p sdrmodem
-      - name: Package (Unix)
-        if: runner.os != 'Windows'
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           dir=sdrmodem-${GITHUB_REF_NAME}-${{ matrix.name }}
-          mkdir -p "$dir"
+          mkdir -p "$dir/icons"
           cp target/${{ matrix.target }}/release/sdrmodem "$dir/"
           cp README.md LICENSE "$dir/"
           cp -r examples/profiles "$dir/profiles"
-          cp packaging/sdrmodem@.service "$dir/"
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            brew install librtlsdr airspy libusb
-            for lib in librtlsdr libairspy libusb-1.0; do
-              cp "$(brew --prefix)"/lib/${lib}*.dylib "$dir/" || true
-            done
-          fi
+          cp packaging/linux/install.sh packaging/linux/sdrmodem.desktop packaging/linux/sdrmodem@.service "$dir/"
+          cp assets/icon/sdrmodem-*.png assets/icon/sdrmodem.svg "$dir/icons/"
+          rm -f "$dir/icons/sdrmodem-1024.png"
           tar czf "$dir.tar.gz" "$dir"
-      - name: Package (Windows)
+      - name: Package (macOS app bundle)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=sdrmodem-${GITHUB_REF_NAME}-${{ matrix.name }}
+          app="$dir/sdrmodem.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/${{ matrix.target }}/release/sdrmodem "$app/Contents/MacOS/"
+          brew install librtlsdr airspy libusb libiio || true
+          for lib in librtlsdr libairspy libusb-1.0 libiio; do
+            cp "$(brew --prefix)"/lib/${lib}*.dylib "$app/Contents/MacOS/" 2>/dev/null || true
+          done
+          cp assets/icon/sdrmodem.icns "$app/Contents/Resources/"
+          sed "s/@VERSION@/${GITHUB_REF_NAME#v}/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          # Ad-hoc signature (required on Apple silicon after the bundle is assembled).
+          codesign --force --deep --sign - "$app"
+          cp README.md LICENSE packaging/macos/install.sh "$dir/"
+          cp -r examples/profiles "$dir/profiles"
+          tar czf "$dir.tar.gz" "$dir"
+      - name: Package (Windows zip + installer)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -63,12 +80,20 @@ jobs:
           Copy-Item README.md, LICENSE $dir
           Copy-Item -Recurse examples/profiles "$dir/profiles"
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          & $iscc "/DAppVersion=$ver" "/DSrcDir=$((Resolve-Path $dir).Path)" "/DOutDir=$((Get-Location).Path)" packaging\windows\sdrmodem.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
           path: |
             sdrmodem-*.tar.gz
             sdrmodem-*.zip
+            sdrmodem-*-setup.exe
 
   publish:
     needs: build
@@ -85,3 +110,4 @@ jobs:
           files: |
             sdrmodem-*.tar.gz
             sdrmodem-*.zip
+            sdrmodem-*-setup.exe

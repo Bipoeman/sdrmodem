@@ -11,11 +11,19 @@ pub use app::InitialProfile;
 
 /// Run the GUI until the window closes.
 pub fn run(initial: Option<InitialProfile>) -> anyhow::Result<()> {
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("sdrmodem")
+        // Matches sdrmodem.desktop, so Linux desktops show the installed icon (Wayland).
+        .with_app_id("sdrmodem")
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([800.0, 500.0]);
+    match eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon/sdrmodem-256.png"))
+    {
+        Ok(icon) => viewport = viewport.with_icon(std::sync::Arc::new(icon)),
+        Err(e) => tracing::warn!("window icon: {e}"),
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("sdrmodem")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([800.0, 500.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
