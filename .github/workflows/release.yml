@@ -58,10 +58,18 @@ jobs:
           app="$dir/sdrmodem.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp target/${{ matrix.target }}/release/sdrmodem "$app/Contents/MacOS/"
-          brew install librtlsdr airspy libusb libiio || true
-          for lib in librtlsdr libairspy libusb-1.0 libiio; do
-            cp "$(brew --prefix)"/lib/${lib}*.dylib "$app/Contents/MacOS/" 2>/dev/null || true
+          # One formula at a time: a single unknown/failed formula must not skip the others.
+          for f in librtlsdr airspy libusb libiio; do
+            brew install "$f" || echo "::warning::brew install $f failed; not bundled"
           done
+          for lib in librtlsdr libairspy libusb-1.0 libiio; do
+            if ls "$(brew --prefix)"/lib/${lib}*.dylib >/dev/null 2>&1; then
+              cp "$(brew --prefix)"/lib/${lib}*.dylib "$app/Contents/MacOS/"
+            else
+              echo "::warning::${lib} not found in Homebrew; not bundled"
+            fi
+          done
+          ls -la "$app/Contents/MacOS"
           cp assets/icon/sdrmodem.icns "$app/Contents/Resources/"
           sed "s/@VERSION@/${GITHUB_REF_NAME#v}/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
