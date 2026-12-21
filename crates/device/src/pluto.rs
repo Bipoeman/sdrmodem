@@ -1,8 +1,8 @@
 //! ADALM-Pluto and Pluto clones (Zynq + AD9363/AD9364) via libiio, loaded at runtime.
 //! RX + TX, full duplex. Device selected by URI: `ip:192.168.2.1` (default), `usb:1.2.5`, …
 //!
-//! NOT YET TESTED ON HARDWARE — written against the libiio 0.25 API and the ad9361 driver
-//! attribute names used by ADI's examples.
+//! Written against the libiio 0.25 API. Verified on a Pluto Rev.B clone (Z7010 + AD9364,
+//! firmware v0.38) over `ip:`: RX, TX on air (decoded by Dire Wolf), live sample-rate change.
 
 use std::ffi::{c_char, c_int, c_longlong, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,7 +63,11 @@ fn api() -> Result<&'static Api> {
 }
 
 fn load() -> Result<Api> {
-    let names = candidates("iio", &["0", "1"]);
+    let mut names = candidates("iio", &["0", "1"]);
+    if cfg!(target_os = "macos") {
+        // ADI's macOS installer ships libiio as a framework, not a dylib.
+        names.push("/Library/Frameworks/iio.framework/iio".into());
+    }
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let lib = open_first("libiio", &refs)?;
     // SAFETY: signatures match iio.h (libiio 0.2x).

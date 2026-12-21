@@ -1,7 +1,7 @@
 # Builds release archives when a tag like v0.2.0 is pushed.
 # SDR driver libraries are loaded at runtime:
 #   - Linux: use the distribution packages (librtlsdr, libairspy).
-#   - macOS: sdrmodem.app bundle; librtlsdr/libairspy/libusb/libiio from Homebrew go in Contents/MacOS.
+#   - macOS: sdrmodem.app bundle; librtlsdr/libairspy/libusb from Homebrew go in Contents/MacOS (libiio: ADI installer, iio.framework).
 #   - Windows: zip + Inno Setup installer (Start menu, PATH); place rtlsdr.dll / airspy.dll / libusb-1.0.dll next to sdrmodem.exe
 #     (bundling is a TODO, see TODO.md); install the WinUSB driver with Zadig.
 name: Release

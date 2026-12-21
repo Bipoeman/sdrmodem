@@ -120,7 +120,8 @@ tool (`sdrmodem --headless …`). Downloads are on the
 | Windows x86_64 | `sdrmodem-<ver>-windows-x86_64-setup.exe` | run it: Start menu entry, optional desktop icon, and `sdrmodem` on PATH. A plain `.zip` is also provided. |
 
 SDR driver libraries are loaded at runtime: install `librtlsdr`, `libairspy` and `libiio`
-(Pluto) from your distribution or Homebrew. On Windows, put `rtlsdr.dll` / `airspy.dll` /
+(Pluto) from your distribution. The macOS app bundles the RTL-SDR and Airspy libraries; for a
+Pluto install Analog Devices' libiio package (`iio.framework`). On Windows, put `rtlsdr.dll` / `airspy.dll` /
 `libusb-1.0.dll` next to `sdrmodem.exe` and install the WinUSB driver with Zadig.
 
 From a source checkout: `cargo build --release && packaging/linux/install.sh`.
