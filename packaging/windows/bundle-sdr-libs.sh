@@ -7,7 +7,28 @@
 # librtlsdr and libiio (0.x API) come from MSYS2; libairspy (not packaged by MSYS2) is built
 # from the pinned upstream release. Every MinGW DLL they depend on is copied too, so the
 # directory next to sdrmodem.exe is self-contained.
-set -euo pipefail
+set -Eeuo pipefail
+
+# In GitHub Actions, report failures as annotations (visible without access to the job log).
+annotate() { # message, then the tail of a log file if given
+    local msg=$1
+    if [ -n "${2:-}" ] && [ -f "$2" ]; then msg+=$'\n'"$(tail -40 "$2")"; fi
+    msg=${msg//'%'/'%25'}
+    msg=${msg//$'\r'/'%0D'}
+    msg=${msg//$'\n'/'%0A'}
+    echo "::error title=bundle-sdr-libs::$msg"
+}
+trap 'annotate "line $LINENO: $BASH_COMMAND"' ERR
+run() { # log-name command...: run quietly, show + annotate the output on failure
+    local log="$work/$1.log"
+    shift
+    if ! "$@" >"$log" 2>&1; then
+        cat "$log"
+        annotate "$* failed" "$log"
+        trap - ERR
+        exit 1
+    fi
+}
 
 AIRSPY_TAG=v1.0.10
 
@@ -16,26 +37,31 @@ mkdir -p "$out"
 prefix=${MINGW_PREFIX:?run this in an MSYS2 UCRT64 shell}
 work=$(mktemp -d)
 
-git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$AIRSPY_TAG" \
+run airspy-clone git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$AIRSPY_TAG" \
     https://github.com/airspy/airspyone_host.git "$work/airspy"
 # LIBUSB_LIBRARIES / THREADS_PTHREADS_WIN32_LIBRARY set: skips copying prebuilt DLLs from
 # libs_win32 (MSVC layout); MinGW uses winpthreads.
-cmake -S "$work/airspy" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-    "-DLIBUSB_INCLUDE_DIR=$prefix/include/libusb-1.0" \
-    "-DLIBUSB_LIBRARIES=$prefix/lib/libusb-1.0.dll.a" \
+# MSYS2's cmake is a native Windows program: give it Windows-style (C:/...) paths.
+wprefix=$(cygpath -m "$prefix")
+run airspy-configure cmake -S "$(cygpath -m "$work/airspy")" -B "$(cygpath -m "$work/build")" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    "-DLIBUSB_INCLUDE_DIR=$wprefix/include/libusb-1.0" \
+    "-DLIBUSB_LIBRARIES=$wprefix/lib/libusb-1.0.dll.a" \
     -DTHREADS_PTHREADS_WIN32_LIBRARY=
-cmake --build "$work/build" --target airspy
-cp "$(find "$work" -name 'libairspy*.dll' | head -1)" "$out/libairspy.dll"
+run airspy-build cmake --build "$(cygpath -m "$work/build")" --target airspy
+dll=$(find "$work/build" -name '*airspy*.dll' | head -1)
+[ -n "$dll" ] || { annotate "no airspy DLL built: $(find "$work/build" -name '*.dll' -o -name '*.a' | tr '\n' ' ')"; exit 1; }
+cp "$dll" "$out/libairspy.dll"
 
 for lib in librtlsdr libiio; do
-    f=$(ls "$prefix"/bin/$lib*.dll | head -1)
+    f=$(ls "$prefix"/bin/*"${lib#lib}"*.dll 2>/dev/null | head -1 || true)
+    [ -n "$f" ] || { annotate "$lib DLL not in $prefix/bin: $(ls "$prefix"/bin/*.dll | grep -iE 'rtl|iio' | tr '\n' ' ')"; exit 1; }
     cp "$f" "$out/$lib.dll"
 done
 
 # Transitive MinGW dependencies (system DLLs from C:\Windows are left alone).
 for f in "$out"/*.dll; do
-    ldd "$f" | awk '{print $3}' | grep -i "^$prefix/bin/" | while read -r dep; do
+    { ldd "$f" || true; } | awk '{print $3}' | { grep -i "^$prefix/bin/" || true; } | while read -r dep; do
         [ -e "$out/$(basename "$dep")" ] || cp "$dep" "$out/"
     done
 done
