@@ -1,18 +1,24 @@
-# Builds release archives when a tag like v0.2.0 is pushed.
-# SDR driver libraries are loaded at runtime:
-#   - Linux: use the distribution packages (librtlsdr, libairspy).
-#   - macOS: sdrmodem.app bundle; librtlsdr/libairspy/libusb from Homebrew go in Contents/MacOS (libiio: ADI installer, iio.framework).
-#   - Windows: zip + Inno Setup installer (Start menu, PATH); place rtlsdr.dll / airspy.dll / libusb-1.0.dll next to sdrmodem.exe
-#     (bundling is a TODO, see TODO.md); install the WinUSB driver with Zadig.
+# Builds release archives when a tag like v0.2.0 is pushed (a push to the `release-test`
+# branch builds and smoke-tests the same packages without publishing).
+# SDR driver libraries are bundled so no separate driver install is needed:
+#   - Linux: librtlsdr, libairspy, libiio built from source (packaging/build-sdr-libs.sh) in lib/;
+#     only the system libusb is used. install.sh --system adds a udev rule for USB access.
+#   - macOS: the same libraries plus libusb inside sdrmodem.app/Contents/Frameworks.
+#   - Windows: rtl-sdr and libiio from MSYS2, libairspy built, all MinGW DLLs next to
+#     sdrmodem.exe; the installer also ships Zadig for the WinUSB driver.
+# Each package is smoke-tested: the packaged binary must load all three libraries from the bundle.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+    branches: ["release-test"]
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
+  ZADIG_URL: https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe
+  ZADIG_SHA256: 4ecaa95df3da3621486a043aef8b3050b8bafe7c901402871e816229ef82039b
 
 jobs:
   build:
@@ -32,7 +38,7 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Linux libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libusb-1.0-0-dev cmake pkg-config
       - name: Build
         run: cargo build --release --target ${{ matrix.target }} -p sdrmodem
       - name: Package (Linux)
@@ -41,52 +47,95 @@ jobs:
         run: |
           set -euo pipefail
           dir=sdrmodem-${GITHUB_REF_NAME}-${{ matrix.name }}
-          mkdir -p "$dir/icons"
+          mkdir -p "$dir/icons" "$dir/lib"
           cp target/${{ matrix.target }}/release/sdrmodem "$dir/"
           cp README.md LICENSE "$dir/"
           cp -r examples/profiles "$dir/profiles"
-          cp packaging/linux/install.sh packaging/linux/sdrmodem.desktop packaging/linux/sdrmodem@.service "$dir/"
+          cp packaging/linux/install.sh packaging/linux/sdrmodem.desktop packaging/linux/sdrmodem@.service \
+             packaging/linux/60-sdrmodem.rules "$dir/"
           cp assets/icon/sdrmodem-*.png assets/icon/sdrmodem.svg "$dir/icons/"
           rm -f "$dir/icons/sdrmodem-1024.png"
-          tar czf "$dir.tar.gz" "$dir"
+          packaging/build-sdr-libs.sh "$dir/lib"
+          echo "PKG_DIR=$dir" >> "$GITHUB_ENV"
+          echo "PKG_BIN=$dir/sdrmodem" >> "$GITHUB_ENV"
       - name: Package (macOS app bundle)
         if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
+          brew install pkg-config cmake 2>/dev/null || true
           dir=sdrmodem-${GITHUB_REF_NAME}-${{ matrix.name }}
           app="$dir/sdrmodem.app"
-          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
           cp target/${{ matrix.target }}/release/sdrmodem "$app/Contents/MacOS/"
-          # One formula at a time: a single unknown/failed formula must not skip the others.
-          for f in librtlsdr airspy libusb libiio; do
-            brew install "$f" || echo "::warning::brew install $f failed; not bundled"
-          done
-          for lib in librtlsdr libairspy libusb-1.0 libiio; do
-            if ls "$(brew --prefix)"/lib/${lib}*.dylib >/dev/null 2>&1; then
-              cp "$(brew --prefix)"/lib/${lib}*.dylib "$app/Contents/MacOS/"
-            else
-              echo "::warning::${lib} not found in Homebrew; not bundled"
-            fi
-          done
-          ls -la "$app/Contents/MacOS"
+          packaging/build-sdr-libs.sh "$app/Contents/Frameworks"
           cp assets/icon/sdrmodem.icns "$app/Contents/Resources/"
           sed "s/@VERSION@/${GITHUB_REF_NAME#v}/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
           # Ad-hoc signature (required on Apple silicon after the bundle is assembled).
           codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
           cp README.md LICENSE packaging/macos/install.sh "$dir/"
           cp -r examples/profiles "$dir/profiles"
-          tar czf "$dir.tar.gz" "$dir"
-      - name: Package (Windows zip + installer)
+          echo "PKG_DIR=$dir" >> "$GITHUB_ENV"
+          echo "PKG_BIN=$app/Contents/MacOS/sdrmodem" >> "$GITHUB_ENV"
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-libusb
+            mingw-w64-ucrt-x86_64-rtl-sdr mingw-w64-ucrt-x86_64-libiio
+      - name: SDR libraries (Windows, MSYS2)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          dir="sdrmodem-${GITHUB_REF_NAME}-${{ matrix.name }}"
+          mkdir -p "$dir"
+          packaging/windows/bundle-sdr-libs.sh "$dir"
+      - name: Package (Windows staging)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $dir = "sdrmodem-$env:GITHUB_REF_NAME-${{ matrix.name }}"
-          New-Item -ItemType Directory $dir | Out-Null
           Copy-Item target/${{ matrix.target }}/release/sdrmodem.exe $dir
           Copy-Item README.md, LICENSE $dir
           Copy-Item -Recurse examples/profiles "$dir/profiles"
+          "PKG_DIR=$dir" >> $env:GITHUB_ENV
+          "PKG_BIN=$dir/sdrmodem.exe" >> $env:GITHUB_ENV
+      - name: Smoke test (bundled libraries load)
+        shell: bash
+        run: |
+          set -uo pipefail
+          "$PKG_BIN" --version
+          out=$("$PKG_BIN" --list-devices --log device=debug 2>&1)
+          echo "$out"
+          fail=0
+          for lib in librtlsdr libairspy libiio; do
+            line=$(echo "$out" | grep "loaded $lib from" || true)
+            case "$line" in
+              *"$PKG_DIR"*) echo "ok: $line" ;;
+              *) echo "::error::$lib not loaded from the bundle: ${line:-not loaded}"; fail=1 ;;
+            esac
+          done
+          exit $fail
+      - name: Archive (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: tar czf "$PKG_DIR.tar.gz" "$PKG_DIR"
+      - name: Archive + installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = $env:PKG_DIR
+          # Zadig (GPL-3.0, pbatard/libwdi) installs the WinUSB driver RTL-SDR / Airspy need.
+          Invoke-WebRequest -Uri $env:ZADIG_URL -OutFile zadig.exe
+          $hash = (Get-FileHash zadig.exe -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:ZADIG_SHA256) { throw "Zadig checksum mismatch: $hash" }
+          Copy-Item zadig.exe "$dir/zadig.exe"
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {

@@ -46,9 +46,11 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [x] Save/load profile from GUI (TOML, bare names in the config dir)
 - [x] Service operation: SIGTERM/Ctrl-C clean shutdown, SIGHUP reload, `--log-file`, journald-friendly logs
 - [x] Example systemd unit in `packaging/` (`sdrmodem@<profile>.service`)
-- [x] CI release workflow: Linux x86_64, Linux aarch64, macOS Apple Silicon (Homebrew dylibs bundled), Windows x86_64
-- [ ] Windows archive: bundle rtlsdr.dll / airspy.dll / libusb-1.0.dll
-- [ ] macOS: fix up install names of bundled dylibs (`install_name_tool`) and test on a clean Mac
+- [x] CI release workflow: Linux x86_64, Linux aarch64, macOS Apple Silicon, Windows x86_64
+- [x] Bundle librtlsdr / libairspy / libiio in all packages (built from pinned sources; Windows via MSYS2), loaded before system copies; CI smoke test that the bundle loads
+- [x] macOS: install names of bundled dylibs rewritten to `@loader_path` (no Homebrew needed)
+- [x] Windows installer ships Zadig (WinUSB driver); Linux `install.sh --system` installs a udev rule
+- [ ] Test the bundled packages on clean machines (Windows, macOS, another Linux distribution)
 - [ ] GUI: file picker dialog (currently a path text field)
 - [ ] Pi 4 performance check against SPEC §10 targets
 - **Done when:** live APRS from Airspy and RTL-SDR decoded in the GUI and over KISS; headless runs as a service.

@@ -1,7 +1,8 @@
 ; Inno Setup script: Windows installer for sdrmodem (application + command line).
 ; Built by the release workflow:
 ;   iscc /DAppVersion=0.1.2 /DSrcDir=<staging dir> /DOutDir=<output dir> packaging\windows\sdrmodem.iss
-; The staging dir holds sdrmodem.exe, README.md, LICENSE, profiles\ and any SDR driver DLLs.
+; The staging dir holds sdrmodem.exe, README.md, LICENSE, profiles\, the SDR driver DLLs
+; (librtlsdr, libairspy, libiio, libusb and their MinGW dependencies) and zadig.exe.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -44,18 +45,27 @@ Name: "desktopicon"; Description: "Create a desktop icon"; GroupDescription: "Sh
 [Files]
 Source: "{#SrcDir}\sdrmodem.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#SrcDir}\zadig.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SrcDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\profiles\*"; DestDir: "{app}\profiles"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\sdrmodem"; Filename: "{app}\sdrmodem.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\sdrmodem USB driver (Zadig)"; Filename: "{app}\zadig.exe"; Check: HasZadig
 Name: "{autodesktop}\sdrmodem"; Filename: "{app}\sdrmodem.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+; RTL-SDR and Airspy need the WinUSB driver: select the device in Zadig, choose WinUSB, Install Driver.
+Filename: "{app}\zadig.exe"; Description: "Install the USB driver for an RTL-SDR / Airspy now (Zadig: pick the device, WinUSB, Install Driver)"; Flags: postinstall skipifsilent unchecked shellexec waituntilterminated; Check: HasZadig
 Filename: "{app}\sdrmodem.exe"; Description: "Start sdrmodem"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function HasZadig: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\zadig.exe'));
+end;
+
 // PATH handling: machine PATH for an admin install, user PATH otherwise.
 function EnvRoot: Integer;
 begin

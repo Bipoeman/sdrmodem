@@ -119,10 +119,22 @@ tool (`sdrmodem --headless …`). Downloads are on the
 | macOS (Apple silicon) | `sdrmodem-<ver>-macos-arm64.tar.gz` | unpack, then `./install.sh`: copies `sdrmodem.app` to Applications and links `/usr/local/bin/sdrmodem`. The app is not notarized; the script clears the download quarantine. |
 | Windows x86_64 | `sdrmodem-<ver>-windows-x86_64-setup.exe` | run it: Start menu entry, optional desktop icon, and `sdrmodem` on PATH. A plain `.zip` is also provided. |
 
-SDR driver libraries are loaded at runtime: install `librtlsdr`, `libairspy` and `libiio`
-(Pluto) from your distribution. The macOS app bundles the RTL-SDR and Airspy libraries; for a
-Pluto install Analog Devices' libiio package (`iio.framework`). On Windows, put `rtlsdr.dll` / `airspy.dll` /
-`libusb-1.0.dll` next to `sdrmodem.exe` and install the WinUSB driver with Zadig.
+The RTL-SDR, Airspy and Pluto driver libraries (librtlsdr 2.0.3, libairspy 1.0.10,
+libiio 0.26) are bundled in every package, so nothing else needs installing; they are loaded
+in preference to any system copy.
+
+- **Linux:** the only system requirement is libusb (`libusb-1.0-0`, present on practically
+  every distribution). USB access for non-root users needs a udev rule:
+  `sudo ./install.sh --system` installs `60-sdrmodem.rules`; for a per-user install run
+  `sudo cp 60-sdrmodem.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules`, then
+  replug the device. A Pluto on its network link (`ip:192.168.2.1`) needs no rule.
+- **macOS:** everything, including libusb, is inside `sdrmodem.app`.
+- **Windows:** the DLLs sit next to `sdrmodem.exe`. RTL-SDR and Airspy still need the WinUSB
+  driver: the installer includes Zadig (Start menu → *sdrmodem USB driver (Zadig)*; pick the
+  device, WinUSB, *Install Driver*). A Pluto needs Analog Devices' PlutoSDR USB driver.
+
+To build the bundled libraries yourself: `packaging/build-sdr-libs.sh OUT_DIR` (Linux, macOS)
+or `packaging/windows/bundle-sdr-libs.sh OUT_DIR` (MSYS2 UCRT64 shell).
 
 From a source checkout: `cargo build --release && packaging/linux/install.sh`.
 

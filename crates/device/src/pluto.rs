@@ -174,9 +174,13 @@ pub fn list() -> Result<Vec<DeviceListing>> {
     let api = api()?;
     let mut out = Vec::new();
     unsafe {
-        let sc = (api.create_scan_context)(cs("usb:ip").as_ptr(), 0);
+        let mut sc = (api.create_scan_context)(cs("usb:ip").as_ptr(), 0);
         if sc.is_null() {
-            return Ok(out);
+            // libiio without DNS-SD (the bundled Linux build) can't scan "ip".
+            sc = (api.create_scan_context)(cs("usb").as_ptr(), 0);
+        }
+        if sc.is_null() {
+            return Ok(probe_default(out));
         }
         let mut list: *mut Ptr = std::ptr::null_mut();
         let n = (api.scan_context_get_info_list)(sc, &mut list);
@@ -207,7 +211,25 @@ pub fn list() -> Result<Vec<DeviceListing>> {
         }
         (api.scan_context_destroy)(sc);
     }
-    Ok(out)
+    Ok(probe_default(out))
+}
+
+/// Add the Pluto's default network address if nothing listed it but its IIO daemon answers
+/// (scanning the network needs mDNS, which not every libiio build or network has).
+fn probe_default(mut out: Vec<DeviceListing>) -> Vec<DeviceListing> {
+    if out.iter().any(|d| d.serial == DEFAULT_URI) {
+        return out;
+    }
+    let addr = std::net::SocketAddr::from(([192, 168, 2, 1], 30431));
+    if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).is_ok() {
+        out.push(DeviceListing {
+            kind: "pluto",
+            index: out.len() as u32,
+            serial: DEFAULT_URI.into(),
+            description: "Pluto on the network (192.168.2.1)".into(),
+        });
+    }
+    out
 }
 
 /// Raw libiio handles shared by RX thread, control and TX sink.
