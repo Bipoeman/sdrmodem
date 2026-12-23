@@ -41,10 +41,12 @@ run airspy-clone git -c advice.detachedHead=false clone --quiet --depth 1 --bran
     https://github.com/airspy/airspyone_host.git "$work/airspy"
 # LIBUSB_LIBRARIES / THREADS_PTHREADS_WIN32_LIBRARY set: skips copying prebuilt DLLs from
 # libs_win32 (MSVC layout); MinGW uses winpthreads.
+# C11: airspy.c does `typedef int bool`, an error in GCC 15+'s default C23.
 # MSYS2's cmake is a native Windows program: give it Windows-style (C:/...) paths.
 wprefix=$(cygpath -m "$prefix")
 run airspy-configure cmake -S "$(cygpath -m "$work/airspy")" -B "$(cygpath -m "$work/build")" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_C_STANDARD=11 -DCMAKE_C_EXTENSIONS=ON \
     "-DLIBUSB_INCLUDE_DIR=$wprefix/include/libusb-1.0" \
     "-DLIBUSB_LIBRARIES=$wprefix/lib/libusb-1.0.dll.a" \
     -DTHREADS_PTHREADS_WIN32_LIBRARY=
