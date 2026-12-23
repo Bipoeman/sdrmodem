@@ -122,6 +122,24 @@ jobs:
             esac
           done
           exit $fail
+      - name: Smoke test (GUI starts, macOS)
+        # The startup device scan runs inside the window event loop; a crash there (e.g.
+        # libiio's Bonjour scan re-entering the run loop, v0.1.5) only shows up in the GUI.
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          "$PKG_BIN" --log device=debug &
+          pid=$!
+          sleep 10
+          if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid"; echo "GUI still running after 10 s: ok"
+          else
+            wait "$pid"; rc=$?
+            if [ "$rc" -gt 128 ]; then
+              echo "::error::GUI crashed at startup (signal $((rc - 128)))"; exit 1
+            fi
+            echo "::warning::GUI exited at startup with status $rc (no display on the runner?)"
+          fi
       - name: Archive (Linux / macOS)
         if: runner.os != 'Windows'
         shell: bash

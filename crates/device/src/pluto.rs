@@ -172,6 +172,20 @@ pub fn usb_access_hint() -> Option<String> {
 
 pub fn list() -> Result<Vec<DeviceListing>> {
     let api = api()?;
+    // On macOS libiio's network (Bonjour) scan runs the calling thread's CFRunLoop. On the
+    // GUI's main thread that re-enters the window event loop and the app aborts, so the scan
+    // always runs on a thread of its own.
+    let scan = std::thread::Builder::new()
+        .name("pluto-scan".into())
+        .spawn(move || scan(api))
+        .map_err(|e| DeviceError::Driver(format!("Pluto scan thread: {e}")))?;
+    let out = scan
+        .join()
+        .map_err(|_| DeviceError::Driver("Pluto scan panicked".into()))?;
+    Ok(probe_default(out))
+}
+
+fn scan(api: &'static Api) -> Vec<DeviceListing> {
     let mut out = Vec::new();
     unsafe {
         let mut sc = (api.create_scan_context)(cs("usb:ip").as_ptr(), 0);
@@ -180,7 +194,7 @@ pub fn list() -> Result<Vec<DeviceListing>> {
             sc = (api.create_scan_context)(cs("usb").as_ptr(), 0);
         }
         if sc.is_null() {
-            return Ok(probe_default(out));
+            return out;
         }
         let mut list: *mut Ptr = std::ptr::null_mut();
         let n = (api.scan_context_get_info_list)(sc, &mut list);
@@ -211,7 +225,7 @@ pub fn list() -> Result<Vec<DeviceListing>> {
         }
         (api.scan_context_destroy)(sc);
     }
-    Ok(probe_default(out))
+    out
 }
 
 /// Add the Pluto's default network address if nothing listed it but its IIO daemon answers
