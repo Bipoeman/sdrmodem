@@ -15,7 +15,9 @@
 set -euo pipefail
 
 RTLSDR_TAG=v2.0.3
-AIRSPY_TAG=v1.0.10
+# libairspy: upstream commit after v1.0.10 (no newer tag). It carries the fixes to the
+# stop/close sequence (sdrmodem crashed on Stop on Windows with v1.0.10) and the C23 build fix.
+AIRSPY_REV=fc61ab6be57ed61f0e2bdd9c6dfae74cacef57d0
 LIBIIO_TAG=v0.26
 LIBXML2_TAG=v2.14.6
 LIBUSB_VER=1.0.29
@@ -49,8 +51,15 @@ else
     cmake_args+=('-DCMAKE_INSTALL_RPATH=$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON)
 fi
 
-fetch() { # name url tag
-    [ -d "$src/$1" ] || git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$3" "$2" "$src/$1"
+fetch() { # name url tag-or-commit
+    [ -d "$src/$1" ] && return
+    if [[ $3 =~ ^[0-9a-f]{40}$ ]]; then
+        git init --quiet "$src/$1"
+        git -C "$src/$1" fetch --quiet --depth 1 "$2" "$3"
+        git -C "$src/$1" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+    else
+        git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$3" "$2" "$src/$1"
+    fi
 }
 build() { # name [cmake args...]
     local name=$1
@@ -79,7 +88,7 @@ fetch rtl-sdr https://gitea.osmocom.org/sdr/rtl-sdr.git "$RTLSDR_TAG"
 # Detach the kernel DVB driver automatically, so no blacklisting is needed.
 build rtl-sdr -DDETACH_KERNEL_DRIVER=ON -DINSTALL_UDEV_RULES=OFF -DBUILD_SHARED_LIBS=ON
 
-fetch airspyone_host https://github.com/airspy/airspyone_host.git "$AIRSPY_TAG"
+fetch airspyone_host https://github.com/airspy/airspyone_host.git "$AIRSPY_REV"
 build airspyone_host -DINSTALL_UDEV_RULES=OFF
 
 dnssd=OFF

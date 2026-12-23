@@ -119,7 +119,7 @@ tool (`sdrmodem --headless …`). Downloads are on the
 | macOS (Apple silicon) | `sdrmodem-<ver>-macos-arm64.tar.gz` | unpack, then `./install.sh`: copies `sdrmodem.app` to Applications and links `/usr/local/bin/sdrmodem`. The app is not notarized; the script clears the download quarantine. |
 | Windows x86_64 | `sdrmodem-<ver>-windows-x86_64-setup.exe` | run it: Start menu entry, optional desktop icon, and `sdrmodem` on PATH. A plain `.zip` is also provided. |
 
-The RTL-SDR, Airspy and Pluto driver libraries (librtlsdr 2.0.3, libairspy 1.0.10,
+The RTL-SDR, Airspy and Pluto driver libraries (librtlsdr 2.0.3, libairspy from upstream commit fc61ab6,
 libiio 0.26) are bundled in every package, so nothing else needs installing; they are loaded
 in preference to any system copy.
 

@@ -5,7 +5,7 @@
 #   packaging/windows/bundle-sdr-libs.sh OUT_DIR
 #
 # librtlsdr and libiio (0.x API) come from MSYS2; libairspy (not packaged by MSYS2) is built
-# from the pinned upstream release. Every MinGW DLL they depend on is copied too, so the
+# from a pinned upstream commit. Every MinGW DLL they depend on is copied too, so the
 # directory next to sdrmodem.exe is self-contained.
 set -Eeuo pipefail
 
@@ -30,15 +30,17 @@ run() { # log-name command...: run quietly, show + annotate the output on failur
     fi
 }
 
-AIRSPY_TAG=v1.0.10
+# Same libairspy commit as packaging/build-sdr-libs.sh (fixes the crash on Stop seen with v1.0.10).
+AIRSPY_REV=fc61ab6be57ed61f0e2bdd9c6dfae74cacef57d0
 
 out=$(cygpath -u "${1:?usage: bundle-sdr-libs.sh OUT_DIR}")
 mkdir -p "$out"
 prefix=${MINGW_PREFIX:?run this in an MSYS2 UCRT64 shell}
 work=$(mktemp -d)
 
-run airspy-clone git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$AIRSPY_TAG" \
-    https://github.com/airspy/airspyone_host.git "$work/airspy"
+run airspy-init git init --quiet "$work/airspy"
+run airspy-fetch git -C "$work/airspy" fetch --quiet --depth 1 https://github.com/airspy/airspyone_host.git "$AIRSPY_REV"
+run airspy-checkout git -C "$work/airspy" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
 # LIBUSB_LIBRARIES / THREADS_PTHREADS_WIN32_LIBRARY set: skips copying prebuilt DLLs from
 # libs_win32 (MSVC layout); MinGW uses winpthreads.
 # C11: airspy.c does `typedef int bool`, an error in GCC 15+'s default C23.
