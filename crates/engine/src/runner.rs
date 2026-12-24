@@ -574,6 +574,12 @@ impl DeviceRunner {
                     err(format!("sample rate change failed: {e:#}"));
                 }
             }
+            EngineCmd::RenameChannel { channel, name } => {
+                if let Some(c) = self.channels.get_mut(channel) {
+                    let old = c.cfg.name.replace(name.clone()).unwrap_or_default();
+                    tracing::info!(device = %self.name, from = %old, to = %name, "channel renamed");
+                }
+            }
             EngineCmd::SetChannelFreq { channel, freq } => {
                 let center = self.center();
                 let rate = self.info.sample_rate;

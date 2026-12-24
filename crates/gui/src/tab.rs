@@ -32,6 +32,8 @@ pub struct Tab {
     beacon: String,
     beacon_channel: usize,
     ranges_text: String,
+    /// Channel being renamed and the text typed so far.
+    rename: Option<(usize, String)>,
 }
 
 /// A small filled status dot (egui's default fonts have no "●" glyph).
@@ -129,6 +131,14 @@ pub fn kind_label(k: DeviceKind) -> &'static str {
     }
 }
 
+/// "ch{n}" for the first n from `start` that no other channel of the tab uses.
+fn free_channel_name(channels: &[ChannelConfig], start: usize) -> String {
+    (start..)
+        .map(|n| format!("ch{n}"))
+        .find(|name| !channels.iter().any(|c| c.name.as_deref() == Some(name)))
+        .unwrap()
+}
+
 impl Tab {
     pub fn new(mut cfg: DeviceConfig) -> Self {
         if cfg.kind != DeviceKind::File && cfg.center_freq.is_none() {
@@ -140,6 +150,17 @@ impl Tab {
                 ch.freq = Some(144_390_000.0);
             }
             cfg.channels.push(ch);
+        }
+        // Every channel gets a stored name, so the card, the spectrum marker, the packet list
+        // and the logs all show the same one (the engine would otherwise invent its own).
+        for i in 0..cfg.channels.len() {
+            if cfg.channels[i]
+                .name
+                .as_deref()
+                .is_none_or(|n| n.trim().is_empty())
+            {
+                cfg.channels[i].name = Some(free_channel_name(&cfg.channels, i));
+            }
         }
         if cfg.kind == DeviceKind::File {
             // Files play in real time in the GUI so the waterfall is watchable.
@@ -169,6 +190,7 @@ impl Tab {
             beacon: "N0CALL>APZSDR:>sdrmodem test".into(),
             beacon_channel: 0,
             ranges_text,
+            rename: None,
         }
     }
 
@@ -280,6 +302,98 @@ impl Tab {
             SpecAction::SelectChannel(i) => self.selected = Some(i),
             SpecAction::TuneChannel(i, f) => self.set_channel_freq(i, f),
             SpecAction::SetCenter(f) => self.set_center(f),
+            SpecAction::RenameChannel(i) => {
+                self.selected = Some(i);
+                self.start_rename(i);
+            }
+        }
+    }
+
+    fn channel_name(&self, i: usize) -> String {
+        self.cfg
+            .channels
+            .get(i)
+            .and_then(|c| c.name.clone())
+            .unwrap_or_else(|| format!("ch{i}"))
+    }
+
+    fn start_rename(&mut self, i: usize) {
+        if i < self.cfg.channels.len() {
+            self.rename = Some((i, self.channel_name(i)));
+        }
+    }
+
+    /// Apply a new channel name (also to the running engine). Names must be unique per tab.
+    fn rename_channel(&mut self, i: usize, name: &str) -> std::result::Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("a channel needs a name".into());
+        }
+        if self
+            .cfg
+            .channels
+            .iter()
+            .enumerate()
+            .any(|(j, c)| j != i && c.name.as_deref() == Some(name))
+        {
+            return Err(format!("another channel is already called '{name}'"));
+        }
+        let Some(c) = self.cfg.channels.get_mut(i) else {
+            return Ok(());
+        };
+        c.name = Some(name.to_string());
+        self.send(EngineCmd::RenameChannel {
+            channel: i,
+            name: name.to_string(),
+        });
+        Ok(())
+    }
+
+    /// The rename dialog (opened by right-clicking a channel card or spectrum marker).
+    pub fn rename_window(&mut self, ctx: &egui::Context) {
+        let Some((i, mut text)) = self.rename.take() else {
+            return;
+        };
+        let (mut apply, mut cancel) = (false, false);
+        let mut problem = None;
+        egui::Window::new("Rename channel")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(220.0));
+                if !r.has_focus() && !r.lost_focus() {
+                    r.request_focus();
+                }
+                if r.lost_focus() && ui.input(|k| k.key_pressed(egui::Key::Enter)) {
+                    apply = true;
+                }
+                if ui.input(|k| k.key_pressed(egui::Key::Escape)) {
+                    cancel = true;
+                }
+                ui.label(
+                    RichText::new(
+                        "Shown on the channel card, the spectrum, the packet list and in logs",
+                    )
+                    .weak()
+                    .small(),
+                );
+                ui.horizontal(|ui| {
+                    apply |= ui.button("Rename").clicked();
+                    cancel |= ui.button("Cancel").clicked();
+                });
+            });
+        if apply {
+            match self.rename_channel(i, &text) {
+                Ok(()) => return,
+                Err(e) => problem = Some(e),
+            }
+        }
+        if let Some(e) = problem {
+            self.error = Some(e);
+        }
+        if !cancel {
+            self.rename = Some((i, text));
         }
     }
 
@@ -601,7 +715,8 @@ impl Tab {
                             Color32::from_gray(70)
                         };
                         dot(ui, dcd_col).on_hover_text("DCD: data carrier detected");
-                        ui.strong(c.name.clone().unwrap_or_else(|| format!("ch{i}")));
+                        ui.strong(c.name.clone().unwrap_or_else(|| format!("ch{i}")))
+                            .on_hover_text("Right-click the card to rename this channel");
                         ui.label(RichText::new(c.mode.label()).weak());
                     });
                     let freq = st.as_ref().map(|s| s.freq).or(c.freq);
@@ -679,10 +794,21 @@ impl Tab {
                     }
                 })
                 .response;
-            if resp.interact(egui::Sense::click()).clicked() {
+            let resp = resp.interact(egui::Sense::click());
+            if resp.clicked() {
                 self.selected = Some(i);
                 self.chan_text_for = None;
             }
+            if resp.double_clicked() {
+                self.start_rename(i);
+            }
+            resp.context_menu(|ui| {
+                if ui.button("Rename…").clicked() {
+                    self.selected = Some(i);
+                    self.start_rename(i);
+                    ui.close();
+                }
+            });
         }
 
         ui.horizontal(|ui| {
@@ -700,7 +826,10 @@ impl Tab {
                 if self.cfg.kind != DeviceKind::File || self.status.iq {
                     ch.freq = base.map(|f| f + 25_000.0);
                 }
-                ch.name = Some(format!("ch{}", self.cfg.channels.len()));
+                ch.name = Some(free_channel_name(
+                    &self.cfg.channels,
+                    self.cfg.channels.len(),
+                ));
                 self.send(EngineCmd::AddChannel(Box::new(ch.clone())));
                 self.cfg.channels.push(ch);
                 self.selected = Some(self.cfg.channels.len() - 1);
@@ -1240,5 +1369,36 @@ mod tests {
         assert_eq!(parse_user_freq("437500k"), Some(437_500_000.0));
         assert_eq!(parse_user_freq("2400000000"), Some(2.4e9));
         assert_eq!(parse_user_freq("x"), None);
+    }
+
+    #[test]
+    fn channels_get_stable_unique_names() {
+        let mut cfg = DeviceConfig::new(DeviceKind::SpyServer);
+        let mut named = ChannelConfig::new(Mode::Afsk1200);
+        named.name = Some("ch1".into());
+        cfg.channels = vec![
+            ChannelConfig::new(Mode::Afsk1200),
+            ChannelConfig::new(Mode::Afsk1200),
+            named,
+        ];
+        let mut t = Tab::new(cfg);
+        let names: Vec<_> = t
+            .cfg
+            .channels
+            .iter()
+            .map(|c| c.name.clone().unwrap())
+            .collect();
+        // ch1 is taken by the named channel, so the unnamed second one gets ch2.
+        assert_eq!(names, ["ch0", "ch2", "ch1"]);
+        assert_eq!(
+            free_channel_name(&t.cfg.channels, t.cfg.channels.len()),
+            "ch3"
+        );
+
+        assert!(t.rename_channel(0, "  APRS 144.39 ").is_ok());
+        assert_eq!(t.cfg.channels[0].name.as_deref(), Some("APRS 144.39"));
+        assert!(t.rename_channel(1, "APRS 144.39").is_err()); // duplicate
+        assert!(t.rename_channel(1, "   ").is_err()); // empty
+        assert_eq!(t.cfg.channels[1].name.as_deref(), Some("ch2"));
     }
 }

@@ -32,7 +32,10 @@ See [testdata/README.md](testdata/README.md) for all tracks.
   - per-channel level, DCD and frame counts
   - packet log with TNC2/hex view and a log file
   - audio monitor
-  - profiles saved to and loaded from the config dir
+  - profiles saved to and loaded from the config dir; *Save as…* / *Open → From file…* to move a
+    profile to another computer
+  - each channel has a name (shown on its card, the spectrum and the packet list); right-click
+    the card or its spectrum marker to rename it
 - **Inputs:** WAV, FLAC, raw IQ (cu8, cs8, cs16, cf32) and SigMF recordings.
 - **Output:** KISS over TCP, one port per channel (from 8001), with several clients per port.
 - **Service operation:** SIGTERM shuts down cleanly, SIGHUP reloads the profile, `--log-file` writes

@@ -2,6 +2,12 @@
 //! packet log, status bar.
 
 use std::path::PathBuf;
+
+/// A file dialog in progress: what it is for, and where its answer arrives.
+enum FileDialog {
+    SaveProfileAs,
+    OpenProfile,
+}
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -34,6 +40,8 @@ pub struct SdrApp {
     /// TX pane open beside the RX view (like a split editor).
     tx_pane: bool,
     tab_rects: Vec<egui::Rect>,
+    /// Open file dialog, answered on a helper thread (never blocks the window's event loop).
+    dialog: Option<(FileDialog, Receiver<Option<PathBuf>>)>,
 }
 
 pub struct InitialProfile {
@@ -56,6 +64,7 @@ impl SdrApp {
             device_notes,
             profile_name: "default".into(),
             toast: None,
+            dialog: None,
             fft_size: 4096,
             averaging: 0.6,
             audio: None,
@@ -109,19 +118,108 @@ impl SdrApp {
     }
 
     fn save_profile(&mut self) {
-        let result = (|| -> anyhow::Result<PathBuf> {
-            let path = config::resolve_profile(&self.profile_name)?;
-            if let Some(dir) = path.parent() {
+        match config::resolve_profile(&self.profile_name) {
+            Ok(path) => self.save_profile_to(&path),
+            Err(e) => self.notify(format!("Save failed: {e:#}"), true),
+        }
+    }
+
+    fn save_profile_to(&mut self, path: &std::path::Path) {
+        let result = (|| -> anyhow::Result<()> {
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
                 std::fs::create_dir_all(dir)?;
             }
             let mut p = self.current_profile();
             p.finalize()?;
-            std::fs::write(&path, format!("# Saved by sdrmodem\n{}", p.to_toml()))?;
-            Ok(path)
+            std::fs::write(path, format!("# Saved by sdrmodem\n{}", p.to_toml()))?;
+            Ok(())
         })();
         match result {
-            Ok(path) => self.notify(format!("Saved {}", path.display()), false),
+            Ok(()) => self.notify(format!("Saved {}", path.display()), false),
             Err(e) => self.notify(format!("Save failed: {e:#}"), true),
+        }
+    }
+
+    /// Run a file dialog without blocking the window: the dialog is created here (main
+    /// thread, as macOS requires) and awaited on a helper thread. A blocking dialog would run
+    /// a nested event loop inside the window callback, which aborts the app on macOS.
+    fn spawn_dialog(
+        &mut self,
+        kind: FileDialog,
+        fut: impl std::future::Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+    ) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let r = pollster::block_on(fut).map(|h| h.path().to_path_buf());
+            let _ = tx.send(r);
+        });
+        self.dialog = Some((kind, rx));
+    }
+
+    /// Save the profile to a file of the user's choice (to copy it to another machine).
+    fn save_profile_as(&mut self) {
+        let name = if self.profile_name.trim().is_empty() {
+            "sdrmodem".to_string()
+        } else {
+            self.profile_name.trim().to_string()
+        };
+        let fut = rfd::AsyncFileDialog::new()
+            .set_title("Save profile as")
+            .add_filter("sdrmodem profile", &["toml"])
+            .set_file_name(format!("{name}.toml"))
+            .save_file();
+        self.spawn_dialog(FileDialog::SaveProfileAs, fut);
+    }
+
+    fn open_profile_file(&mut self) {
+        let mut dlg = rfd::AsyncFileDialog::new()
+            .set_title("Open profile")
+            .add_filter("sdrmodem profile", &["toml"]);
+        if let Ok(dir) = config::config_dir() {
+            dlg = dlg.set_directory(dir.join("profiles"));
+        }
+        let fut = dlg.pick_file();
+        self.spawn_dialog(FileDialog::OpenProfile, fut);
+    }
+
+    /// Act on a finished file dialog.
+    fn poll_dialog(&mut self, ctx: &egui::Context) {
+        let Some((_, rx)) = &self.dialog else { return };
+        let answer = match rx.try_recv() {
+            Ok(a) => a,
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        let (kind, _) = self.dialog.take().unwrap();
+        let Some(mut path) = answer else { return };
+        match kind {
+            FileDialog::SaveProfileAs => {
+                if path.extension().is_none() {
+                    path.set_extension("toml");
+                }
+                self.save_profile_to(&path);
+            }
+            FileDialog::OpenProfile => self.open_profile_path(&path),
+        }
+    }
+
+    /// Open a profile file from anywhere (e.g. one copied from another machine).
+    fn open_profile_path(&mut self, path: &std::path::Path) {
+        match Profile::load(path) {
+            Ok(p) => {
+                if let Some(stem) = path.file_stem() {
+                    self.profile_name = stem.to_string_lossy().to_string();
+                }
+                self.load_profile(p, true);
+                self.notify(format!("Opened {}", path.display()), false);
+            }
+            Err(e) => self.notify(format!("Cannot open {}: {e:#}", path.display()), true),
         }
     }
 
@@ -201,7 +299,13 @@ impl SdrApp {
                     .strong()
                     .color(Color32::from_rgb(120, 200, 255)),
             );
-            ui.menu_button("Profile", |ui| self.profile_menu(ui));
+            // Closes only on a click outside (or a menu action), so the Name field can be edited.
+            egui::containers::menu::MenuButton::new("Profile")
+                .config(
+                    egui::containers::menu::MenuConfig::new()
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                )
+                .ui(ui, |ui| self.profile_menu(ui));
             ui.separator();
 
             // Tabs.
@@ -402,12 +506,38 @@ impl SdrApp {
             ui.add(egui::TextEdit::singleline(&mut self.profile_name).desired_width(140.0))
                 .on_hover_text("Saved as <config dir>/profiles/<name>.toml; run headless with: sdrmodem --headless -c <name>");
         });
-        if ui.button("Save").clicked() {
-            self.save_profile();
-            ui.close();
-        }
+        ui.horizontal(|ui| {
+            if ui
+                .button("Save")
+                .on_hover_text("Save under the name above in sdrmodem's profile folder")
+                .clicked()
+            {
+                self.save_profile();
+                ui.close();
+            }
+            if ui
+                .button("Save as…")
+                .on_hover_text("Save to a file of your choice, e.g. to copy to another computer")
+                .clicked()
+            {
+                ui.close();
+                self.save_profile_as();
+            }
+        });
         ui.separator();
-        ui.label(RichText::new("Open").weak());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Open").weak());
+            if ui
+                .small_button("From file…")
+                .on_hover_text(
+                    "Open a profile file from anywhere (e.g. copied from another computer)",
+                )
+                .clicked()
+            {
+                ui.close();
+                self.open_profile_file();
+            }
+        });
         let dir = config::config_dir().map(|d| d.join("profiles"));
         let mut names: Vec<String> = dir
             .ok()
@@ -596,6 +726,7 @@ impl eframe::App for SdrApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain_events();
+        self.poll_dialog(&ctx);
         let active = self.active;
         for (i, t) in self.tabs.iter_mut().enumerate() {
             t.poll(&ctx, i == active);
@@ -632,6 +763,7 @@ impl eframe::App for SdrApp {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.sidebar(ui, &self.devices, &self.events_tx, sc);
+                        tab.rename_window(ui.ctx());
                     } else {
                         ui.label("No tabs. Use + to open an SDR or a file.");
                     }

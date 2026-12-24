@@ -35,6 +35,11 @@ pub enum EngineCmd {
     },
     AddChannel(Box<ChannelConfig>),
     RemoveChannel(usize),
+    /// Rename a channel (used in logs, packet events and the GUI).
+    RenameChannel {
+        channel: usize,
+        name: String,
+    },
     /// Copy one channel's demodulated audio into a ring buffer (None = off).
     SetAudioTap(Option<(usize, rtrb::Producer<f32>)>),
     SetSpectrum {

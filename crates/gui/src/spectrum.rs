@@ -34,6 +34,8 @@ pub enum SpecAction {
     SelectChannel(usize),
     TuneChannel(usize, f64),
     SetCenter(f64),
+    /// Right-click on a channel: rename it.
+    RenameChannel(usize),
 }
 
 impl Default for SpectrumView {
@@ -389,6 +391,11 @@ impl SpectrumView {
         if resp.drag_stopped() {
             self.drag = None;
         }
+        if resp.secondary_clicked() {
+            if let Some(i) = resp.interact_pointer_pos().and_then(|p| hit(p.x)) {
+                action = Some(SpecAction::RenameChannel(i));
+            }
+        }
         if resp.clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let f = self.x_to_freq(rect, p.x);
@@ -403,7 +410,7 @@ impl SpectrumView {
             }
         }
         resp.on_hover_text_at_pointer(
-            "Click: move the selected channel here · Drag a channel band to move it · Ctrl+click: recentre the SDR",
+            "Click: move the selected channel here · Drag a channel band to move it · Right-click a channel: rename · Ctrl+click: recentre the SDR",
         );
         action
     }
