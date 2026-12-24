@@ -150,6 +150,9 @@ fn live_kind(k: DeviceKind) -> Option<&'static str> {
         DeviceKind::Rtlsdr => Some("rtlsdr"),
         DeviceKind::Airspy => Some("airspy"),
         DeviceKind::Pluto => Some("pluto"),
+        DeviceKind::RtlTcp => Some("rtl_tcp"),
+        DeviceKind::SpyServer => Some("spyserver"),
+        DeviceKind::Soapy => Some("soapy"),
         _ => None,
     }
 }

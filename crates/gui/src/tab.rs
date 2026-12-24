@@ -63,12 +63,46 @@ fn param_to_toml(v: &ParamValue) -> toml::Value {
 }
 
 /// Device kinds offered in the GUI, in menu order.
-pub const KINDS: [DeviceKind; 4] = [
+pub const KINDS: [DeviceKind; 7] = [
     DeviceKind::Rtlsdr,
     DeviceKind::Airspy,
     DeviceKind::Pluto,
+    DeviceKind::RtlTcp,
+    DeviceKind::SpyServer,
+    DeviceKind::Soapy,
     DeviceKind::File,
 ];
+
+/// Address field of devices opened by address: (default shown in the picker, hint, tooltip).
+fn address_help(k: DeviceKind) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match k {
+        DeviceKind::Pluto => (
+            device::pluto::DEFAULT_URI,
+            device::pluto::DEFAULT_URI,
+            "libiio URI: ip:192.168.2.1 (network) or usb:1.12.5 (USB). Empty = default",
+        ),
+        DeviceKind::RtlTcp => (
+            device::rtltcp::DEFAULT_ADDR,
+            "host:1234",
+            "Address of an rtl_tcp server, e.g. 192.168.1.20 or pi.local:1234 (port 1234 if omitted). \
+             Start the server with: rtl_tcp -a 0.0.0.0",
+        ),
+        DeviceKind::SpyServer => (
+            device::spyserver::DEFAULT_ADDR,
+            "host:5555",
+            "Address of a SpyServer, e.g. 192.168.1.20 or myserver.example:5555 (port 5555 if omitted). \
+             Only its first client may tune freely and set the gain",
+        ),
+        DeviceKind::Soapy => (
+            "",
+            "host:55132 or driver=…",
+            "SoapyRemote server (host or host:port, port 55132 if omitted), or any SoapySDR \
+             argument string such as driver=remote,remote=tcp://pi:55132 or driver=hackrf. \
+             Needs SoapySDR 0.8 and its SoapyRemote module installed on this computer",
+        ),
+        _ => return None,
+    })
+}
 
 /// Backend name used in device listings (`DeviceListing::kind`).
 pub fn kind_str(k: DeviceKind) -> &'static str {
@@ -77,6 +111,9 @@ pub fn kind_str(k: DeviceKind) -> &'static str {
         DeviceKind::Rtlsdr => "rtlsdr",
         DeviceKind::Airspy => "airspy",
         DeviceKind::Pluto => "pluto",
+        DeviceKind::RtlTcp => "rtl_tcp",
+        DeviceKind::SpyServer => "spyserver",
+        DeviceKind::Soapy => "soapy",
     }
 }
 
@@ -86,6 +123,9 @@ pub fn kind_label(k: DeviceKind) -> &'static str {
         DeviceKind::Rtlsdr => "RTL-SDR",
         DeviceKind::Airspy => "Airspy",
         DeviceKind::Pluto => "Pluto",
+        DeviceKind::RtlTcp => "rtl_tcp",
+        DeviceKind::SpyServer => "SpyServer",
+        DeviceKind::Soapy => "SoapySDR / SoapyRemote",
     }
 }
 
@@ -349,11 +389,11 @@ impl Tab {
                         }
                         kind => {
                             let kind_str = kind_str(kind);
-                            let pluto = kind == DeviceKind::Pluto;
-                            let default_label = if pluto {
-                                format!("default ({})", device::pluto::DEFAULT_URI)
-                            } else {
-                                "first found".into()
+                            let addr = address_help(kind);
+                            let default_label = match addr {
+                                Some(("", _, _)) => "none (enter an address)".into(),
+                                Some((d, _, _)) => format!("default ({d})"),
+                                None => "first found".into(),
                             };
                             ui.label("Device");
                             let current = self.cfg.serial.clone().unwrap_or_else(|| default_label.clone());
@@ -368,12 +408,12 @@ impl Tab {
                                 }
                             });
                             ui.end_row();
-                            if pluto {
+                            if let Some((_, hint, tip)) = addr {
                                 ui.label("Address");
                                 let mut uri = self.cfg.serial.clone().unwrap_or_default();
                                 if ui
-                                    .add(egui::TextEdit::singleline(&mut uri).hint_text(device::pluto::DEFAULT_URI))
-                                    .on_hover_text("libiio URI: ip:192.168.2.1 (network) or usb:1.12.5 (USB). Empty = default")
+                                    .add(egui::TextEdit::singleline(&mut uri).hint_text(hint))
+                                    .on_hover_text(tip)
                                     .changed()
                                 {
                                     let uri = uri.trim();
@@ -407,7 +447,7 @@ impl Tab {
                     ui.label("Sample rate");
                     let rates: Vec<f64> = if !self.status.sample_rates.is_empty() {
                         self.status.sample_rates.clone()
-                    } else if self.cfg.kind == DeviceKind::Rtlsdr {
+                    } else if matches!(self.cfg.kind, DeviceKind::Rtlsdr | DeviceKind::RtlTcp) {
                         device::rtlsdr::SAMPLE_RATES.to_vec()
                     } else {
                         Vec::new()

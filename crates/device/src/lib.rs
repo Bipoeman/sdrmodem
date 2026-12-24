@@ -1,13 +1,18 @@
-//! Sample sources for sdrmodem: files (WAV/FLAC audio, raw IQ, SigMF) and live SDRs
-//! (RTL-SDR, Airspy; Pluto in P3). Native SDR libraries are loaded at runtime.
+//! Sample sources for sdrmodem: files (WAV/FLAC audio, raw IQ, SigMF) and live SDRs: local
+//! RTL-SDR, Airspy and Pluto, and network SDRs (rtl_tcp, SpyServer, SoapySDR / SoapyRemote).
+//! Native SDR libraries are loaded at runtime.
 
 pub mod airspy;
 mod dynlib;
 pub mod file;
 pub mod live;
+mod net;
 pub mod params;
 pub mod pluto;
 pub mod rtlsdr;
+pub mod rtltcp;
+pub mod soapy;
+pub mod spyserver;
 pub mod tx;
 
 pub use live::{DeviceControl, DeviceListing, LiveOptions, OpenedDevice};
@@ -93,21 +98,33 @@ pub trait SampleSource: Send {
 }
 
 /// Live device backends known to this build.
-pub const LIVE_KINDS: &[&str] = &["rtlsdr", "airspy", "pluto"];
+pub const LIVE_KINDS: &[&str] = &["rtlsdr", "airspy", "pluto", "rtl_tcp", "spyserver", "soapy"];
 
-/// Enumerate attached devices of every backend. Backends whose library is missing are
-/// reported in the second list instead of failing the whole call.
+/// Enumerate attached devices of every backend (and SoapyRemote servers on the network).
+/// Backends whose library is missing are reported in the second list instead of failing the
+/// whole call. rtl_tcp and SpyServer have no discovery: they are opened by address.
 pub fn list_devices() -> (Vec<DeviceListing>, Vec<String>) {
     let mut found = Vec::new();
     let mut problems = Vec::new();
-    for (kind, r) in [
-        ("rtlsdr", rtlsdr::list()),
-        ("airspy", airspy::list()),
-        ("pluto", pluto::list()),
-    ] {
-        match r {
-            Ok(v) => found.extend(v),
-            Err(e) => problems.push(format!("{kind}: {e}")),
+    // Scans run in parallel: the Pluto and SoapyRemote ones wait on the network.
+    type Scan = fn() -> Result<Vec<DeviceListing>>;
+    let scans: [(&str, Scan); 4] = [
+        ("rtlsdr", rtlsdr::list),
+        ("airspy", airspy::list),
+        ("pluto", pluto::list),
+        ("soapy", soapy::list),
+    ];
+    let handles: Vec<_> = scans
+        .into_iter()
+        .map(|(kind, f)| (kind, std::thread::spawn(f)))
+        .collect();
+    for (kind, h) in handles {
+        match h.join() {
+            Ok(Ok(v)) => found.extend(v),
+            // A missing SoapySDR is normal; only mention it when someone uses it.
+            Ok(Err(DeviceError::Library(_))) if kind == "soapy" => {}
+            Ok(Err(e)) => problems.push(format!("{kind}: {e}")),
+            Err(_) => problems.push(format!("{kind}: device scan crashed")),
         }
     }
     if !found
@@ -125,6 +142,9 @@ pub fn open_live(kind: &str, opts: &LiveOptions) -> Result<OpenedDevice> {
         "rtlsdr" => rtlsdr::open(opts),
         "airspy" => airspy::open(opts),
         "pluto" => pluto::open(opts),
+        "rtl_tcp" => rtltcp::open(opts),
+        "spyserver" => spyserver::open(opts),
+        "soapy" => soapy::open(opts),
         other => Err(DeviceError::Config(format!(
             "unknown live device kind '{other}'"
         ))),

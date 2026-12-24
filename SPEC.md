@@ -24,7 +24,7 @@ I/O + SoundModem-class modes + KISS TNC + Pluto TX + native spectrum GUI.
 | Anything else | RX/TX | SoapySDR (optional feature) | fallback only |
 | File | RX (and TX-to-file) | built-in | IQ: cu8, cs8, cs16, cf32 (+ SigMF meta); audio: WAV |
 
-USB only in v1. Network sources (rtl_tcp, SpyServer) are out of scope.
+USB only in v1. Network sources (rtl_tcp, SpyServer, SoapyRemote) were added after v1 (0.1.7).
 Multiple devices may run simultaneously (one tab each).
 
 ## 3. Modes

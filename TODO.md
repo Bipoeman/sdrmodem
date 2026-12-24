@@ -146,7 +146,8 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 
 - [ ] AGWPE server
 - [ ] KISS over virtual serial port (pty on Linux/macOS, com0com on Windows)
-- [ ] Network SDR sources (rtl_tcp, SpyServer)
+- [x] Network SDR sources: rtl_tcp, SpyServer, SoapySDR / SoapyRemote (RX; Soapy TX for devices with TX channels)
+- [ ] Network SDRs: test against real remote hardware (rtl_tcp on a Pi, a SpyServer, SoapyRemote); Soapy TX on air
 
 ## Future (ideas, no timeline)
 

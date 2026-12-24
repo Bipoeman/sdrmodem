@@ -1,0 +1,18 @@
+# RTL-SDR on another machine via rtl_tcp (start it there with: rtl_tcp -a 0.0.0.0).
+# Use with: sdrmodem -c examples/profiles/rtl_tcp.toml   (add --headless for no GUI)
+# For a SpyServer use kind = "spyserver" (port 5555); for SoapyRemote kind = "soapy" (55132).
+
+[[device]]
+kind = "rtl_tcp"
+serial = "192.168.1.20:1234"   # address of the rtl_tcp server
+center_freq = 144_800_000.0
+sample_rate = 1_024_000.0
+
+[device.params]
+gain_mode = "manual"
+tuner_gain = 33.8
+
+[[device.channel]]
+mode = "afsk1200"
+freq = 144_390_000.0           # APRS (Europe: 144.800 MHz)
+kiss_port = 8001

@@ -341,7 +341,9 @@ impl SdrApp {
     fn tx_pane_toggle(&mut self, ui: &mut egui::Ui) {
         let tab = self.tabs.get(self.active);
         let can_tx = tab.is_some_and(|t| {
-            t.status.can_tx || t.cfg.kind == DeviceKind::Pluto || t.cfg.tx_file.is_some()
+            t.status.can_tx
+                || matches!(t.cfg.kind, DeviceKind::Pluto | DeviceKind::Soapy)
+                || t.cfg.tx_file.is_some()
         });
         let r = ui.selectable_label(self.tx_pane, "TX pane").on_hover_text(if self.tx_pane {
             "Close the transmit pane"

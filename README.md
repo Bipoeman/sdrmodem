@@ -107,6 +107,25 @@ SoundModem recording to check against.
   randomizer, and Reed-Solomon in either basis.
 - **Real recordings:** 13 non-AX.25 satellites decode.
 
+**Network SDRs.** An SDR on another machine (e.g. a Raspberry Pi at the antenna) can be used
+like a local one. Give its address as the device (`--serial`, or *Address* in the GUI):
+
+| Kind | Server | Address (default port) | Notes |
+|---|---|---|---|
+| `rtl_tcp` | `rtl_tcp -a 0.0.0.0` with an RTL-SDR | `host[:1234]` | same settings as a local RTL-SDR |
+| `spyserver` | Airspy SpyServer (Airspy, Airspy HF+, RTL-SDR) | `host[:5555]` | server-side decimation: low bandwidth. Only the first client may tune freely and set the gain |
+| `soapy` | `SoapySDRServer` (SoapyRemote), any Soapy device | `host[:55132]` or Soapy args (`driver=remote,remote=tcp://pi:55132`) | needs SoapySDR 0.8 + SoapyRemote installed locally (not bundled); servers on the LAN are listed. Transmits if the device has TX channels |
+
+```
+sdrmodem --headless --device rtl_tcp --serial pi.local --freq 144.39M
+sdrmodem --headless --device spyserver --serial 192.168.1.20:5555 --freq 144.39M
+sdrmodem --headless --device soapy --serial pi.local --freq 144.39M
+```
+
+All three are receive-tested against test servers (a packet recording served over rtl_tcp and
+SpyServer decodes exactly as from a file; SoapyRemote streams through `SoapySDRServer`).
+Not yet tested against real remote hardware; Soapy transmit is untested.
+
 ## Install
 
 One program serves as both the desktop application (no arguments) and the command-line

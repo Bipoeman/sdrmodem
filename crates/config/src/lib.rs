@@ -56,6 +56,13 @@ pub enum DeviceKind {
     Airspy,
     Rtlsdr,
     Pluto,
+    /// RTL-SDR served over the network by `rtl_tcp`; `serial` holds `host[:port]`.
+    #[serde(rename = "rtl_tcp", alias = "rtltcp")]
+    RtlTcp,
+    /// Airspy SpyServer; `serial` holds `host[:port]`.
+    SpyServer,
+    /// SoapySDR device, typically SoapyRemote; `serial` holds `host[:port]` or Soapy args.
+    Soapy,
 }
 
 impl std::str::FromStr for DeviceKind {
@@ -66,6 +73,9 @@ impl std::str::FromStr for DeviceKind {
             "airspy" => DeviceKind::Airspy,
             "rtlsdr" | "rtl" | "rtl-sdr" => DeviceKind::Rtlsdr,
             "pluto" | "plutosdr" => DeviceKind::Pluto,
+            "rtl_tcp" | "rtltcp" | "rtl-tcp" => DeviceKind::RtlTcp,
+            "spyserver" | "spy" => DeviceKind::SpyServer,
+            "soapy" | "soapysdr" | "soapyremote" => DeviceKind::Soapy,
             other => {
                 return Err(ConfigError::Invalid(format!(
                     "unknown device kind '{other}'"

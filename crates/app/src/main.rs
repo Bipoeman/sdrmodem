@@ -32,11 +32,13 @@ struct Cli {
     #[arg(long)]
     list_devices: bool,
 
-    /// Device kind: file, rtlsdr, airspy (pluto in P3).
+    /// Device kind: file, rtlsdr, airspy, pluto, or a network SDR: rtl_tcp, spyserver, soapy
+    /// (give its address with --serial, e.g. --device rtl_tcp --serial pi.local:1234).
     #[arg(long, value_name = "KIND")]
     device: Option<DeviceKind>,
 
-    /// Select a live device by serial number (suffix match is enough).
+    /// Select a live device by serial number (suffix match is enough). For Pluto and network SDRs
+    /// this is the address: ip:192.168.2.1, host:port, or Soapy arguments.
     #[arg(long, value_name = "SERIAL")]
     serial: Option<String>,
 
