@@ -3166,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "sdrmodem"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "clap",
@@ -3190,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "sdrmodem-config"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "directories",
  "serde",
@@ -3200,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "sdrmodem-device"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "claxon",
  "hound",
@@ -3214,14 +3214,14 @@ dependencies = [
 
 [[package]]
 name = "sdrmodem-dsp"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "num-complex",
 ]
 
 [[package]]
 name = "sdrmodem-engine"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "hound",
@@ -3241,11 +3241,11 @@ dependencies = [
 
 [[package]]
 name = "sdrmodem-framing"
-version = "0.1.7"
+version = "0.1.8"
 
 [[package]]
 name = "sdrmodem-gui"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3263,14 +3263,14 @@ dependencies = [
 
 [[package]]
 name = "sdrmodem-kiss"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "tracing",
 ]
 
 [[package]]
 name = "sdrmodem-modem"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "num-complex",
  "rand",
@@ -3281,7 +3281,7 @@ dependencies = [
 
 [[package]]
 name = "sdrmodem-rigctl"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "tracing",
 ]
