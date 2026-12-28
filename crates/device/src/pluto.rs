@@ -815,7 +815,14 @@ pub fn open(opts: &LiveOptions) -> Result<OpenedDevice> {
         (api.channel_enable)(shared.h.tx_q);
     }
     // RX thread: refill → convert → ring.
-    let block = ((rate / 100.0) as usize).clamp(4096, 262_144);
+    // Over the network every refill is a synchronous round trip while the Pluto's kernel
+    // buffers keep filling, so small blocks drop most of the stream (10 ms blocks gave ~25%
+    // of 2.4 MS/s over gigabit Ethernet). Use ~100 ms there; 10 ms over USB.
+    let block = if uri.starts_with("ip:") {
+        ((rate / 10.0) as usize).clamp(16_384, 1 << 20)
+    } else {
+        ((rate / 100.0) as usize).clamp(4096, 262_144)
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let (sh, st2, stp) = (shared.clone(), stats.clone(), stop.clone());
     let thread = std::thread::Builder::new()
