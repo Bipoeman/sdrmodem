@@ -1,7 +1,7 @@
 /* Minimal SX1276/77/78 driver for an Ai-Thinker Ra-02 (433 MHz, PA_BOOST only).
  *
  * Wiring (Black Pill F411):  SPI2 PB12 NSS, PB13 SCK, PB14 MISO, PB15 MOSI,
- *                            RST PA7, DIO0 PA2, DIO1 PA3.
+ *                            RST PA7, DIO0 PA0, DIO1 PA1.
  * Everything is polled through the IRQ flag registers; DIO0/DIO1 are only
  * configured as inputs. */
 #pragma once
@@ -75,5 +75,6 @@ int sx_rx_poll(struct sx_packet *p);
 /* Self-test helpers. */
 int sx_dio(int n);              /* level of DIO0 / DIO1 */
 void sx_reset_pulse(void);      /* pulse RST; chip back to FSK defaults */
+int sx_rst_fault(void);         /* last pulse found A7 held high externally */
 void sx_select(int to_lora);    /* switch modem (via sleep), end in standby */
 void sx_mode(uint8_t mode);     /* raw RegOpMode mode bits */

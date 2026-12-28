@@ -285,6 +285,10 @@ static void cmd_selftest(void)
 	uint8_t ver = sx_read(0x42);
 	snprintf(d, sizeof d, "RegVersion=0x%02x (expect 0x12)", ver);
 	fails += check("spi-version", ver == 0x12, d);
+	if (ver != 0x12) {
+		out("ok selftest failures=%d (stopped: the chip does not answer over SPI)\r\n", fails);
+		return;
+	}
 
 	/* 2. SPI write/read patterns on the eight sync-word registers (FSK). */
 	sx_select(0);
@@ -315,11 +319,16 @@ static void cmd_selftest(void)
 	sx_write(0x28, 0x5A);
 	sx_write(0x01, 0x08); /* sleep */
 	sx_reset_pulse();
+	if (sx_rst_fault()) {
+		fails += check("rst", 0, "A7 stays high when pulled low: the RST wire is on a supply pin, not on RESET");
+		goto after_rst;
+	}
 	uint8_t s1 = sx_read(0x28), om = sx_read(0x01);
-	snprintf(d, sizeof d, "after reset RegSyncValue1=0x%02x (expect 0x01) RegOpMode=0x%02x (expect 0x09)", s1, om);
-	fails += check("rst", s1 == 0x01 && om == 0x09, d);
+	snprintf(d, sizeof d, "after reset RegSyncValue1=0x%02x (expect 0x55) RegOpMode=0x%02x (expect 0x09)", s1, om);
+	fails += check("rst", s1 == 0x55 && om == 0x09, d);
+after_rst:
 
-	/* 4. DIO1 (PA3): map to FifoEmpty, toggle by writing/clearing the FIFO. */
+	/* 4. DIO1 (PA1): map to FifoEmpty, toggle by writing/clearing the FIFO. */
 	sx_select(0);
 	sx_write(0x31, 0x40); /* packet mode */
 	sx_write(0x40, 0x10); /* DIO1 = FifoEmpty */
@@ -365,7 +374,7 @@ static void cmd_selftest(void)
 	snprintf(d, sizeof d, "RSSI %d..%d dBm, mean %d (10 kHz filter; ~-110..-125 typical)", rmin, rmax, sum / 32);
 	fails += check("rssi", sum / 32 < -90 && rmax > -127, d);
 
-	/* 7. DIO0 (PA2): LoRa CAD (listen-only) with DIO0 mapped to CadDone. */
+	/* 7. DIO0 (PA0): LoRa CAD (listen-only) with DIO0 mapped to CadDone. */
 	sx_select(1);
 	sx_set_freq(freq);
 	sx_write(0x1D, 0x72); /* 125 kHz, 4/5, explicit */
@@ -499,7 +508,7 @@ static void handle(char *line)
 			if (atoi(v))
 				gpio_set(GPIOA, GPIO7);
 			else
-				gpio_clear(GPIOA, GPIO7);
+				gpio_clear(GPIOA, GPIO7); /* open-drain: safe even if miswired */
 		}
 		out("ok pin rst=%d dio0=%d dio1=%d\r\n", gpio_get(GPIOA, GPIO7) != 0, sx_dio(0), sx_dio(1));
 	} else if (!strcmp(cmd, "reg")) {

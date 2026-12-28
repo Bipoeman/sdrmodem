@@ -186,8 +186,8 @@ uint8_t sx_init(void)
 	gpio_set_af(GPIOB, GPIO_AF5, GPIO13 | GPIO14 | GPIO15);
 	gpio_set_output_options(GPIOB, GPIO_OTYPE_PP, GPIO_OSPEED_25MHZ, GPIO12 | GPIO13 | GPIO15);
 
-	/* DIO0 = PA2, DIO1 = PA3: inputs with pull-down so a broken wire reads 0. */
-	gpio_mode_setup(GPIOA, GPIO_MODE_INPUT, GPIO_PUPD_PULLDOWN, GPIO2 | GPIO3);
+	/* DIO0 = PA0, DIO1 = PA1: inputs with pull-down so a broken wire reads 0. */
+	gpio_mode_setup(GPIOA, GPIO_MODE_INPUT, GPIO_PUPD_PULLDOWN, GPIO0 | GPIO1);
 
 	/* APB1 48 MHz / 8 = 6 MHz SCK, mode 0, MSB first. */
 	spi_init_master(SPI2, SPI_CR1_BAUDRATE_FPCLK_DIV_8, SPI_CR1_CPOL_CLK_TO_0_WHEN_IDLE,
@@ -196,12 +196,11 @@ uint8_t sx_init(void)
 	spi_set_nss_high(SPI2);
 	spi_enable(SPI2);
 
-	/* RST = PA7, active low. */
-	gpio_mode_setup(GPIOA, GPIO_MODE_OUTPUT, GPIO_PUPD_NONE, GPIO7);
-	gpio_clear(GPIOA, GPIO7);
-	delay_ms(2);
+	/* RST = PA7, active low, open-drain (the SX127x has its own pull-up). */
 	gpio_set(GPIOA, GPIO7);
-	delay_ms(10);
+	gpio_set_output_options(GPIOA, GPIO_OTYPE_OD, GPIO_OSPEED_2MHZ, GPIO7);
+	gpio_mode_setup(GPIOA, GPIO_MODE_OUTPUT, GPIO_PUPD_NONE, GPIO7);
+	sx_reset_pulse();
 
 	lora_mode = 0;
 	rx_active = 0;
@@ -566,12 +565,29 @@ int sx_rx_poll(struct sx_packet *p)
 
 int sx_dio(int n)
 {
-	return gpio_get(GPIOA, n == 0 ? GPIO2 : GPIO3) != 0;
+	return gpio_get(GPIOA, n == 0 ? GPIO0 : GPIO1) != 0;
+}
+
+static int rst_fault;
+
+int sx_rst_fault(void)
+{
+	return rst_fault;
 }
 
 void sx_reset_pulse(void)
 {
+	/* If A7 still reads high while pulled low, it is wired to a supply:
+	 * release it at once instead of fighting it. */
 	gpio_clear(GPIOA, GPIO7);
+	for (volatile int i = 0; i < 200; i++)
+		;
+	if (gpio_get(GPIOA, GPIO7)) {
+		gpio_set(GPIOA, GPIO7);
+		rst_fault = 1;
+		return;
+	}
+	rst_fault = 0;
 	delay_ms(2);
 	gpio_set(GPIOA, GPIO7);
 	delay_ms(10);

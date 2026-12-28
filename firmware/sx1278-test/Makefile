@@ -14,7 +14,11 @@ CC      := $(PREFIX)gcc
 OBJCOPY := $(PREFIX)objcopy
 SIZE    := $(PREFIX)size
 OPENOCD ?= openocd
-OCDFLAGS := -f interface/stlink.cfg -f target/stm32f4x.cfg
+# Keep SWD at 1 MHz: the stock stm32f4x.cfg raises it to 2-8 MHz on reset,
+# which is unreliable over jumper wires.
+OCDFLAGS := -f interface/stlink.cfg -f target/stm32f4x.cfg -c "adapter speed 1000" \
+            -c "stm32f4x.cpu configure -event reset-start {adapter speed 1000}" \
+            -c "stm32f4x.cpu configure -event reset-init {adapter speed 1000}"
 
 ARCH    := -mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16
 CFLAGS  := $(ARCH) -DSTM32F4 -Os -g -std=c11 -Wall -Wextra -Wshadow -Wno-unused-parameter \
