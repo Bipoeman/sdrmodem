@@ -237,6 +237,12 @@ pub struct LoraDemod {
     lpf_narrow: Vec<f32>,
     pub stats: LoraStats,
     last_cfo: f64,
+    /// When set, every payload symbol is recorded here: (bin, interpolated position, peak
+    /// ratio, timing correction in samples). For diagnostics.
+    pub trace: Option<Vec<(u16, f64, f32, f64)>>,
+    /// RF frequency of the channel: with it, the sampling-clock offset is predicted from the
+    /// carrier offset (transmitters derive both from one crystal).
+    rf_hz: Option<f64>,
 }
 
 /// Windows that must agree to declare a preamble.
@@ -290,7 +296,19 @@ impl LoraDemod {
             scratch,
             stats: LoraStats::default(),
             last_cfo: 0.0,
+            trace: None,
+            rf_hz: None,
         }
+    }
+
+    /// RF frequency of the channel in Hz (enables clock-drift prediction).
+    pub fn set_rf_freq(&mut self, hz: f64) {
+        self.rf_hz = (hz > 1e6).then_some(hz);
+    }
+
+    /// Relative transmitter clock offset implied by the last carrier offset.
+    fn clock_offset(&self) -> f64 {
+        self.rf_hz.map(|f| self.last_cfo / f).unwrap_or(0.0)
     }
 
     pub fn params(&self) -> &LoraParams {
@@ -637,7 +655,8 @@ impl LoraDemod {
                 mut header,
                 mut snr,
             } => {
-                let at = start + tau + (syms.len() * self.l) as f64;
+                // A fast transmitter clock makes its symbols short.
+                let at = start + tau + (syms.len() * self.l) as f64 * (1.0 - self.clock_offset());
                 let s = at.round().max(0.0) as u64;
                 if !self.have(s) {
                     self.state = State::Payload {
@@ -660,9 +679,14 @@ impl LoraDemod {
                     let ideal = 4.0 * ((pk.pos - 1.0) / 4.0).round() + 1.0;
                     (self.signed(pk.pos - ideal), 0.1)
                 } else {
-                    (pk.pos - pk.bin as f64, 0.05)
+                    // Near ±0.5 the decision itself is ambiguous: don't steer on it.
+                    let e = pk.pos - pk.bin as f64;
+                    (e, if e.abs() < 0.4 { 0.02 } else { 0.0 })
                 };
                 tau -= gain * e * os as f64;
+                if let Some(t) = &mut self.trace {
+                    t.push((pk.bin as u16, pk.pos, pk.ratio, tau));
+                }
                 let noise = (pk.power / pk.ratio) as f64;
                 snr.push((pk.power as f64 - noise).max(0.0) / (noise * n as f64));
                 syms.push(pk.bin as u16);
@@ -785,6 +809,10 @@ mod tests {
         let sigma = ((rate / p.bw) as f32 / snr).sqrt();
         noise(&mut sig, sigma, 0x1234_5678 ^ p.sf as u64);
         let mut d = LoraDemod::new(p.clone(), rate);
+        // The simulated clock offset corresponds to `cfo` at this RF frequency.
+        if ppm != 0.0 {
+            d.set_rf_freq(cfo / (ppm * 1e-6));
+        }
         let mut out = Vec::new();
         for c in sig.chunks(4096) {
             d.process(c, &mut out);

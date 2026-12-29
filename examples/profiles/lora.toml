@@ -1,0 +1,24 @@
+# LoRa on 433 MHz with a Pluto (receive, and transmit once armed in the GUI or with --tx-arm).
+# Use with: sdrmodem -c examples/profiles/lora.toml   (add --headless for no GUI)
+# Payload bytes arrive on KISS port 8001 exactly as the radio sent them.
+
+[[device]]
+kind = "pluto"
+center_freq = 433_400_000.0
+sample_rate = 2_400_000.0
+# Where you may transmit (here the 433.05–434.79 MHz short-range band); check your local rules.
+tx_ranges = [[433_050_000.0, 434_790_000.0]]
+
+[[device.channel]]
+mode = "lora"
+freq = 433_500_000.0
+kiss_port = 8001
+
+[device.channel.lora]
+sf = 7
+bandwidth = 125_000.0
+coding_rate = 5          # 4/5
+sync_word = "12"         # private networks; "34" = LoRaWAN
+preamble = 8
+crc = true
+ldro = "auto"

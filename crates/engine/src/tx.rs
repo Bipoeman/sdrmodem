@@ -816,4 +816,40 @@ mod tests {
             payloads
         );
     }
+
+    #[test]
+    fn lora_tx_roundtrip_through_channel() {
+        let rate = 2_400_000.0;
+        let off = 100_000.0;
+        for (sf, bw) in [(7u8, 125_000.0), (9, 250_000.0), (11, 62_500.0)] {
+            let mut cfg = ChannelConfig::new(Mode::Lora);
+            let l = cfg.lora.as_mut().unwrap();
+            l.sf = sf;
+            l.bandwidth = bw;
+            let tx = TxConfig::default();
+            let sent = vec![b"lora one".to_vec(), vec![0x5A; 100]];
+            assert!(
+                modulate_frames(Mode::Lora, &cfg, &tx, &sent, TxKind::Audio, rate, off).is_none()
+            );
+            let Some(Modulated::Iq(mut iq)) =
+                modulate_frames(Mode::Lora, &cfg, &tx, &sent, TxKind::Iq, rate, off)
+            else {
+                panic!()
+            };
+            let secs = tx_seconds(Mode::Lora, &cfg, &tx, &sent);
+            assert!(
+                (iq.len() as f64 / rate - secs).abs() < 0.01,
+                "airtime {secs} vs {}",
+                iq.len() as f64 / rate
+            );
+            iq.extend(std::iter::repeat_n(C32::new(0.0, 0.0), 100_000));
+            let mut rx = ChannelRx::for_iq(&cfg, rate, off);
+            let mut got = Vec::new();
+            for chunk in iq.chunks(65_536) {
+                rx.process_iq(chunk, &mut got);
+            }
+            let got: Vec<Vec<u8>> = got.into_iter().map(|f| f.data).collect();
+            assert_eq!(got, sent, "sf {sf} bw {bw}");
+        }
+    }
 }

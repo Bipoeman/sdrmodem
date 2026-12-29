@@ -275,7 +275,13 @@ impl DeviceRunner {
     fn build_rx(&self, cfg: &ChannelConfig, freq: f64) -> ChannelRx {
         match self.info.kind {
             StreamKind::Audio => ChannelRx::for_audio(cfg, self.info.sample_rate),
-            StreamKind::Iq => ChannelRx::for_iq(cfg, self.info.sample_rate, freq - self.center()),
+            StreamKind::Iq => {
+                let mut rx = ChannelRx::for_iq(cfg, self.info.sample_rate, freq - self.center());
+                if self.info.center_freq.is_some() {
+                    rx.set_rf_freq(freq);
+                }
+                rx
+            }
         }
     }
 
@@ -1034,7 +1040,13 @@ impl DeviceRunner {
     fn afc_step(&mut self) {
         let center = self.center();
         for c in &mut self.channels {
-            if !c.cfg.afc || !c.rx.dcd() || self.info.kind != StreamKind::Iq {
+            // LoRa measures the carrier of every packet itself (up to ±BW/4); retuning
+            // mid-packet would break its lock.
+            if !c.cfg.afc
+                || !c.rx.dcd()
+                || self.info.kind != StreamKind::Iq
+                || c.cfg.mode == config::Mode::Lora
+            {
                 continue;
             }
             // The measured offset is relative to the current (already shifted) channel.

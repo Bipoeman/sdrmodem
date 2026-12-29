@@ -61,9 +61,17 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [x] Dedicated `sx127x` mode (Semtech SX127x / RFM9x FSK packet engine): 2-FSK/GFSK demod with
       carrier-offset tracking, sync word, variable/fixed length, address byte, CRC CCITT/IBM,
       PN9 whitening; profile `[device.channel.sx127x]`, CLI `--mode sx127x --sx key=value`, GUI editor
-- [ ] SX127x: verify against a real SX1278 capture (CRC/whitening byte coverage, IBM "alternate whitening")
+- [x] SX127x: verified against a real SX1278 both ways (`firmware/sx1278-test/tools/interop.py`).
+      Findings: whitening is the CC1101 PN9 byte bit-reversed; with the IBM CRC the chip whitens TX
+      with LFSR bits 8..1 ("alternate") but de-whitens RX with the plain sequence; a receiving chip
+      needs ~4 ms of preamble between back-to-back packets.
 - [ ] SX127x: Manchester encoding, preamble-polarity, CRC-off length-byte sanity checks
-- [ ] SX127x: TX (P3) — same framer is already there (`framing::sx127x::encode`)
+- [x] SX127x: TX (P3), verified with a real SX1278 receiving
+- [ ] SX127x: FSK demod loses bit sync on long runs of identical bits (e.g. 30 unwhitened zero bytes at 4800 bit/s); the chip copes
+- [x] LoRa RX + TX (`mode = "lora"`): SF6–12, 7.8–500 kHz, CR 4/5–4/8, implicit header, CRC, LDRO, IQ invert,
+      sync word; clock-drift prediction from the carrier offset; 130/130 packets with a real SX1278 both ways
+- [ ] LoRa: SX126x SF5 and its different sync/preamble; channel activity detection; carrier offsets beyond ±BW/4
+      (a wider search at narrow bandwidths); soft-decision Hamming decoding for ~1 dB more sensitivity
 - [x] Multi-channel per device; channel decimator picks smooth factors (2.4 MSPS was ×109 prime → one 2171-tap stage; now 12×9, 3× faster) and FIR inner loop unrolled (AFSK demod 35× → 106× realtime)
 - [x] Per-channel KISS TCP port configured per tab
 - [x] Parallel decoders per channel (HDLC + FX.25 + IL2P) with de-duplication

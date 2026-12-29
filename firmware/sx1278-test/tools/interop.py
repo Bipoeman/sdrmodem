@@ -62,6 +62,40 @@ CASES = {
                   "--sx", "sync_word=2dd4", "--sx", "whitening=true"], 60),
 }
 
+# LoRa cases: (sf, bw, cr, extra bridge keys, extra sdrmodem --lora keys, payload length)
+LORA = {
+    "lora-sf7": (7, 125000, 5, "", [], 20),
+    "lora-sf9-cr8": (9, 125000, 8, "", [], 32),
+    "lora-sf12-ldro": (12, 125000, 5, "", [], 16),
+    "lora-sf10-250k-cr6": (10, 250000, 6, "", [], 40),
+    "lora-sf8-500k-cr7": (8, 500000, 7, "", [], 64),
+    "lora-sf11-62k5": (11, 62500, 5, "", [], 10),
+    "lora-sf7-31k25": (7, 31250, 5, "", [], 12),
+    "lora-implicit": (8, 125000, 5, "hdr=imp len=12", ["implicit_header=true", "length=12"], 12),
+    "lora-sf6-implicit": (6, 125000, 5, "hdr=imp len=8", ["implicit_header=true", "length=8"], 8),
+    "lora-sync34": (7, 125000, 5, "sync=34", ["sync_word=34"], 20),
+    "lora-nocrc": (7, 125000, 5, "crc=0", ["crc=false"], 20),
+    "lora-iq": (7, 125000, 5, "iq=1", ["invert_iq=true"], 20),
+    "lora-long": (7, 125000, 5, "", [], 255),
+}
+for _n, (_sf, _bw, _cr, _bx, _sx, _len) in LORA.items():
+    _cmd = f"lora sf={_sf} bw={_bw} cr={_cr} pre=8 crc=1 sync=12 " + _bx
+    _args = ["--mode", "lora", "--lora", f"sf={_sf}", "--lora", f"bandwidth={_bw}",
+             "--lora", f"coding_rate={_cr}"]
+    for _k in _sx:
+        _args += ["--lora", _k]
+    CASES[_n] = (_cmd.strip(), _args, _len)
+
+
+def lora_airtime(cmd, length):
+    kv = dict(t.split("=", 1) for t in cmd.split()[1:])
+    sf, bw, cr = int(kv["sf"]), float(kv["bw"]), int(kv["cr"].split("/")[-1]) - 4
+    crc = kv.get("crc", "1") != "0"
+    ih = kv.get("hdr") == "imp" or sf == 6
+    de = (1 << sf) / bw > 0.016
+    n = 8 + max(-(-(8 * length - 4 * sf + 28 + 16 * crc - 20 * ih) // (4 * (sf - 2 * de))) * (cr + 4), 0)
+    return (int(kv.get("pre", 8)) + 4.25 + n) * (1 << sf) / bw
+
 
 def sdrmodem_bin():
     return os.path.join(ROOT, "target", "release", "sdrmodem")
@@ -137,7 +171,7 @@ def airtime_s(bridge_cmd, length):
         if tok.startswith("br="):
             br = int(tok[3:])
         if tok.startswith("bw="):
-            return 3.0  # LoRa: generous
+            return lora_airtime(bridge_cmd, length) + 0.2
     return (length + 24) * 8 / br + 0.3
 
 

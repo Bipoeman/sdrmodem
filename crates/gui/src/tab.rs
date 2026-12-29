@@ -893,8 +893,16 @@ impl Tab {
                     let ch = &mut self.cfg.channels[i];
                     egui::ComboBox::from_id_salt("chmode").selected_text(ch.mode.label()).show_ui(ui, |ui| {
                         for m in Mode::ALL {
-                            if ui.selectable_value(&mut ch.mode, m, m.label()).changed() && m == Mode::Sx127x {
-                                ch.sx127x.get_or_insert_with(Default::default);
+                            if ui.selectable_value(&mut ch.mode, m, m.label()).changed() {
+                                match m {
+                                    Mode::Sx127x => {
+                                        ch.sx127x.get_or_insert_with(Default::default);
+                                    }
+                                    Mode::Lora => {
+                                        ch.lora.get_or_insert_with(Default::default);
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                     });
@@ -950,6 +958,16 @@ impl Tab {
                         ui,
                         self.cfg.channels[i]
                             .gmsk
+                            .get_or_insert_with(Default::default),
+                    )
+                });
+            }
+            if self.cfg.channels[i].mode == Mode::Lora {
+                ui.add_enabled_ui(!running, |ui| {
+                    lora_editor(
+                        ui,
+                        self.cfg.channels[i]
+                            .lora
                             .get_or_insert_with(Default::default),
                     )
                 });
@@ -1286,7 +1304,78 @@ fn sx127x_editor(ui: &mut egui::Ui, s: &mut config::Sx127xConfig) {
         ui.label("Invert");
         ui.checkbox(&mut s.invert, "").on_hover_text("Swap mark/space if nothing decodes");
         ui.end_row();
+        ui.label("Preamble check");
+        ui.add(egui::DragValue::new(&mut s.preamble_detect).range(0..=64).suffix(" bits"))
+            .on_hover_text("Alternating preamble bits required before the sync word (like RegPreambleDetect); filters false syncs on short sync words. 0 = off");
+        ui.end_row();
     });
+}
+
+fn lora_editor(ui: &mut egui::Ui, l: &mut config::LoraConfig) {
+    ui.label(RichText::new("LoRa settings").weak())
+        .on_hover_text("Match the transmitter (RegModemConfig1/2/3, RegSyncWord, RegPreamble). Change while stopped.");
+    egui::Grid::new("lora").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+        ui.label("Spreading factor");
+        egui::ComboBox::from_id_salt("lorasf").selected_text(format!("SF{}", l.sf)).show_ui(ui, |ui| {
+            for sf in 6..=12u8 {
+                ui.selectable_value(&mut l.sf, sf, format!("SF{sf}"));
+            }
+        });
+        ui.end_row();
+        ui.label("Bandwidth");
+        egui::ComboBox::from_id_salt("lorabw")
+            .selected_text(format!("{} kHz", l.bandwidth / 1000.0))
+            .show_ui(ui, |ui| {
+                for bw in config::LoraConfig::BANDWIDTHS {
+                    ui.selectable_value(&mut l.bandwidth, bw, format!("{} kHz", bw / 1000.0));
+                }
+            });
+        ui.end_row();
+        ui.label("Coding rate");
+        egui::ComboBox::from_id_salt("loracr").selected_text(format!("4/{}", l.coding_rate)).show_ui(ui, |ui| {
+            for cr in 5..=8u8 {
+                ui.selectable_value(&mut l.coding_rate, cr, format!("4/{cr}"));
+            }
+        })
+        .response
+        .on_hover_text("Used for transmit; the receiver reads it from the header (explicit header)");
+        ui.end_row();
+        ui.label("Sync word");
+        let ok = l.sync_byte().is_ok();
+        ui.add(egui::TextEdit::singleline(&mut l.sync_word).desired_width(40.0).text_color_opt((!ok).then_some(Color32::LIGHT_RED)))
+            .on_hover_text("One hex byte: 12 = private networks (default), 34 = LoRaWAN");
+        ui.end_row();
+        ui.label("Preamble");
+        ui.add(egui::DragValue::new(&mut l.preamble).range(5..=1000).suffix(" sym"))
+            .on_hover_text("Transmit preamble length. The receiver accepts any length from 5");
+        ui.end_row();
+        ui.label("Implicit header");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut l.implicit_header, "").on_hover_text("No header on air: length, coding rate and CRC must match the transmitter. Required for SF6");
+            if l.implicit_header {
+                ui.add(egui::DragValue::new(&mut l.length).range(1..=255).suffix(" B"));
+            }
+        });
+        ui.end_row();
+        ui.label("CRC");
+        ui.checkbox(&mut l.crc, "").on_hover_text("Payload CRC (transmit; receive with the implicit header)");
+        ui.end_row();
+        ui.label("Low data rate opt.");
+        egui::ComboBox::from_id_salt("loraldro").selected_text(l.ldro.clone()).show_ui(ui, |ui| {
+            for v in ["auto", "on", "off"] {
+                ui.selectable_value(&mut l.ldro, v.to_string(), v);
+            }
+        })
+        .response
+        .on_hover_text("auto = on when a symbol lasts more than 16 ms (SF11/12 at 125 kHz), like the chip");
+        ui.end_row();
+        ui.label("Invert IQ");
+        ui.checkbox(&mut l.invert_iq, "").on_hover_text("LoRaWAN downlink convention");
+        ui.end_row();
+    });
+    if l.sf == 6 && !l.implicit_header {
+        ui.colored_label(Color32::LIGHT_RED, "SF6 needs the implicit header");
+    }
 }
 
 /// Widget for one parameter; returns a new value when changed.

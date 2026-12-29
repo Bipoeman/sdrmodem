@@ -50,6 +50,25 @@ sdrmodem --headless --device rtlsdr --freq 433.92M --mode sx1278 \
          --sx bitrate=9600 --sx deviation=4800 --sx sync_word=2DD4 --sx whitening=true
 ```
 
+Verified against a real SX1278 (Ra-02) in both directions: 11 settings from 1.2 to 100 kbit/s,
+including IBM CRC, whitening, an address byte and 600-byte packets, 220/220 packets.
+
+**LoRa** (`mode = "lora"`): receive and transmit SX127x-compatible LoRa: SF6–SF12, 7.8–500 kHz,
+coding rate 4/5–4/8, explicit or implicit header, payload CRC, low-data-rate optimisation,
+sync word (0x12 private, 0x34 LoRaWAN) and inverted IQ. Packets go to and from KISS as raw
+payload bytes. The receiver measures each packet's carrier offset (up to ±BW/4) and predicts
+the transmitter's clock drift from it, so long packets at high SF decode too. Example:
+
+```
+sdrmodem --headless --device pluto --center-freq 433.4M --freq 433.5M --mode lora \
+         --lora sf=9 --lora bandwidth=125000
+```
+
+Verified against a real SX1278 in both directions (13 settings, 130/130 packets). Sensitivity is
+at the chip's datasheet limits in simulation (SF7 −7.5 dB, SF9 −12.5 dB, SF12 −20 dB SNR) and within
+about 1 dB of it on the chip's own signal. Not supported: LoRaWAN (MAC layer, encryption), channel
+activity detection, frequency hopping and SF5 (SX126x). Transmit needs an IQ device (Pluto, or a file).
+
 **P2 (more receive modes) is done.** The table compares decodes against Dire Wolf's own
 reference recordings, made with its `gen_packets` tool:
 
@@ -60,7 +79,8 @@ reference recordings, made with its `gen_packets` tool:
 | `v23` | V.23 | ahead (79 vs 75) |
 | `g3ruh4800`, `g3ruh9600`, `g3ruh19200` | 9600-style packet | identical |
 | `gmsk` | satellites | decodes the real US01 and IRAZU recordings |
-| `sx127x` | SX127x / RFM9x radios | — |
+| `sx127x` | SX127x / RFM9x radios (FSK) | — (checked against a real SX1278) |
+| `lora` | SX127x / RFM9x radios (LoRa) | — (checked against a real SX1278) |
 
 - Every AX.25-family mode also decodes FX.25 and IL2P, with error correction.
 - AFC is available per channel.

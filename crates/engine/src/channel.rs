@@ -585,6 +585,14 @@ impl ChannelRx {
         self.freq_offset
     }
 
+    /// Absolute RF frequency of the channel (LoRa predicts the transmitter's clock drift from
+    /// its carrier offset).
+    pub fn set_rf_freq(&mut self, hz: f64) {
+        if let Demod::Lora { lora, .. } = &mut self.demod {
+            lora.set_rf_freq(hz);
+        }
+    }
+
     /// Retune within the stream (IQ channels only). Takes effect immediately, phase-continuous.
     pub fn set_offset(&mut self, offset_hz: f64) {
         if let Some(fe) = &mut self.front {
