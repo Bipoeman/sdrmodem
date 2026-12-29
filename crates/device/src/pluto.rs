@@ -296,6 +296,15 @@ impl Shared {
         })
     }
 
+    fn read_ll(&self, chn: Ptr, attr: &str) -> Result<i64> {
+        let api = api()?;
+        let mut v: c_longlong = 0;
+        check(attr, unsafe {
+            (api.channel_attr_read_longlong)(chn, cs(attr).as_ptr(), &mut v)
+        })?;
+        Ok(v as i64)
+    }
+
     fn write_str(&self, chn: Ptr, attr: &str, v: &str) -> Result<()> {
         let api = api()?;
         let rc = unsafe { (api.channel_attr_write)(chn, cs(attr).as_ptr(), cs(v).as_ptr()) };
@@ -526,6 +535,17 @@ fn to_dac(x: C32) -> (i16, i16) {
 
 impl PlutoTx {
     fn lo_power(&self, on: bool) -> Result<()> {
+        if on {
+            // Interlock: the frequency check upstream is only as good as the LO actually being
+            // where we think it is. Read it back from the chip before radiating anything.
+            let want = self.shared.state.lock().unwrap().tx_center;
+            let got = self.shared.read_ll(self.shared.h.tx_lo, "frequency")? as f64;
+            if (got - want).abs() > 1_000.0 {
+                return Err(DeviceError::Config(format!(
+                    "pluto: TX LO reads {got} Hz but {want} Hz was set; refusing to transmit"
+                )));
+            }
+        }
         self.shared
             .write_ll(self.shared.h.tx_lo, "powerdown", if on { 0 } else { 1 })
     }
@@ -669,12 +689,12 @@ impl TxSink for PlutoTx {
                 "TX frequency {hz} Hz out of range"
             )));
         }
+        // Always write: the cached value must never stand in for the hardware state.
+        self.shared
+            .write_ll(self.shared.h.tx_lo, "frequency", lo as i64)?;
+        let actual = self.shared.read_ll(self.shared.h.tx_lo, "frequency")? as f64;
         let mut st = self.shared.state.lock().unwrap();
-        if (st.tx_center - lo).abs() >= 1.0 {
-            self.shared
-                .write_ll(self.shared.h.tx_lo, "frequency", lo as i64)?;
-            st.tx_center = lo;
-        }
+        st.tx_center = actual;
         Ok(st.tx_center)
     }
 
@@ -797,9 +817,13 @@ pub fn open(opts: &LiveOptions) -> Result<OpenedDevice> {
     shared.write_ll(shared.h.phy_rx, "sampling_frequency", rate as i64)?;
     shared.write_ll(shared.h.tx_lo, "powerdown", 1)?;
     ctl.set_center_freq(opts.center_freq)?;
+    // Park the (powered-down) TX LO at the RX centre; its power-on default is elsewhere
+    // (2.45 GHz) and must never be assumed.
+    shared.write_ll(shared.h.tx_lo, "frequency", opts.center_freq as i64)?;
     {
+        let lo = shared.read_ll(shared.h.tx_lo, "frequency")? as f64;
         let mut st = shared.state.lock().unwrap();
-        st.tx_center = opts.center_freq;
+        st.tx_center = lo;
     }
     let mut params: Vec<(String, ParamValue)> = descs()
         .into_iter()
