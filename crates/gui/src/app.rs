@@ -42,6 +42,7 @@ pub struct SdrApp {
     tab_rects: Vec<egui::Rect>,
     /// Open file dialog, answered on a helper thread (never blocks the window's event loop).
     dialog: Option<(FileDialog, Receiver<Option<PathBuf>>)>,
+    updater: crate::updater::Updater,
 }
 
 pub struct InitialProfile {
@@ -71,6 +72,7 @@ impl SdrApp {
             volume: 0.5,
             tx_pane: false,
             tab_rects: Vec::new(),
+            updater: crate::updater::Updater::new(&cc.egui_ctx),
         };
         match initial {
             Some(p) => {
@@ -306,6 +308,8 @@ impl SdrApp {
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
                 )
                 .ui(ui, |ui| self.profile_menu(ui));
+            ui.menu_button("Help", |ui| self.updater.menu(ui));
+            self.updater.top_bar(ui);
             ui.separator();
 
             // Tabs.
@@ -727,6 +731,8 @@ impl eframe::App for SdrApp {
         let ctx = ui.ctx().clone();
         self.drain_events();
         self.poll_dialog(&ctx);
+        self.updater.poll();
+        self.updater.window(&ctx);
         let active = self.active;
         for (i, t) in self.tabs.iter_mut().enumerate() {
             t.poll(&ctx, i == active);

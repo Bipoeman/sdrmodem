@@ -51,6 +51,12 @@ Tick items as they land. Each phase ends with its **Done when** criteria met.
 - [x] macOS: install names of bundled dylibs rewritten to `@loader_path` (no Homebrew needed)
 - [x] Windows installer ships Zadig (WinUSB driver); Linux `install.sh --system` installs a udev rule
 - [ ] Test the bundled packages on clean machines (Windows, macOS, another Linux distribution)
+- [x] Linux AppImage (x86_64, aarch64; pinned appimagetool 1.9.1 / type2 runtime 20251108), `--install-desktop`, `--udev-rules`; CI smoke test inside the AppImage
+- [x] macOS `.dmg` (drag to Applications; CI mounts it and runs the app)
+- [x] Self-update from GitHub Releases (AppImage in place, macOS app swap, Windows silent installer + relaunch), checked against `SHA256SUMS`; GUI notice + Help menu, `--check-update` / `--update`. Verified: AppImage update and bad-checksum refusal against a local fake release. **Not yet verified:** macOS and Windows update paths on real machines, the GUI update window on screen
+- [x] Release notes from `CHANGELOG.md` (release body; `release-notes.yml` keeps published releases in step)
+- [ ] macOS: notarize (needs an Apple Developer ID); Windows: code-sign the installer
+- [ ] Signed updates (e.g. minisign key in CI secrets) so a compromised release can't push an update
 - [ ] GUI: file picker dialog (currently a path text field)
 - [ ] Pi 4 performance check against SPEC §10 targets
 - **Done when:** live APRS from Airspy and RTL-SDR decoded in the GUI and over KISS; headless runs as a service.

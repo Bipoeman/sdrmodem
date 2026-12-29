@@ -32,6 +32,27 @@ struct Cli {
     #[arg(long)]
     list_devices: bool,
 
+    /// Check GitHub Releases for a newer version, then exit.
+    #[arg(long)]
+    check_update: bool,
+
+    /// Download and install the latest release (AppImage, macOS app, Windows installer), then exit.
+    #[arg(long)]
+    update: bool,
+
+    /// AppImage: add a menu entry, icons and ~/.local/bin/sdrmodem for this AppImage, then exit.
+    #[arg(long)]
+    install_desktop: bool,
+
+    /// AppImage: remove what --install-desktop added, then exit.
+    #[arg(long)]
+    uninstall_desktop: bool,
+
+    /// Print the udev rule for USB access without root, then exit:
+    /// sdrmodem --udev-rules | sudo tee /etc/udev/rules.d/60-sdrmodem.rules
+    #[arg(long)]
+    udev_rules: bool,
+
     /// Device kind: file, rtlsdr, airspy, pluto, or a network SDR: rtl_tcp, spyserver, soapy
     /// (give its address with --serial, e.g. --device rtl_tcp --serial pi.local:1234).
     #[arg(long, value_name = "KIND")]
@@ -459,6 +480,73 @@ fn main() {
     }
 }
 
+/// `--check-update` / `--update`: explicit user output, so it goes to stdout.
+fn self_update(install: bool) -> Result<()> {
+    let inst = update::Installation::detect();
+    println!("sdrmodem {} ({})", update::CURRENT, inst.describe());
+    let release = match update::check()? {
+        update::Status::UpToDate(r) => {
+            println!("Up to date (latest release: {}).", r.tag);
+            return Ok(());
+        }
+        update::Status::Available(r) => r,
+    };
+    println!("New version available: {}  {}", release.tag, release.page);
+    if !install {
+        if inst.can_self_update() {
+            println!("Install it with: sdrmodem --update");
+        } else {
+            println!("Download it from the release page.");
+        }
+        return Ok(());
+    }
+    if !inst.can_self_update() {
+        bail!(
+            "this copy can't update itself ({}); download {} from {}",
+            inst.describe(),
+            release.tag,
+            release.page
+        );
+    }
+    let progress = std::sync::Arc::new(update::Progress::default());
+    let p = progress.clone();
+    let shown = std::thread::spawn(move || {
+        let mut last = u64::MAX;
+        while !p.cancel.load(Ordering::Relaxed) {
+            let (d, t) = (
+                p.done.load(Ordering::Relaxed),
+                p.total.load(Ordering::Relaxed),
+            );
+            if t > 0 && d * 20 / t != last {
+                last = d * 20 / t;
+                eprint!(
+                    "\rdownloading {:>3}% of {:.1} MB",
+                    d * 100 / t,
+                    t as f64 / 1e6
+                );
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+    let r = update::install(&release, &inst, &progress);
+    progress.cancel.store(true, Ordering::Relaxed);
+    let _ = shown.join();
+    eprintln!();
+    match r? {
+        update::Restart::Relaunch { .. } => {
+            println!(
+                "Updated to {}. Start sdrmodem again to use it.",
+                release.tag
+            )
+        }
+        r @ update::Restart::RunInstaller { .. } => {
+            r.spawn()?;
+            println!("The installer for {} is running.", release.tag);
+        }
+    }
+    Ok(())
+}
+
 fn list_devices() {
     let (found, problems) = device::list_devices();
     // Listing is explicit user output, so it goes to stdout.
@@ -482,6 +570,24 @@ fn list_devices() {
 fn run(cli: Cli) -> Result<()> {
     if cli.list_devices {
         list_devices();
+        return Ok(());
+    }
+    if cli.check_update || cli.update {
+        return self_update(cli.update);
+    }
+    if cli.udev_rules {
+        print!("{}", update::desktop::UDEV_RULES);
+        return Ok(());
+    }
+    if cli.install_desktop || cli.uninstall_desktop {
+        let done = if cli.install_desktop {
+            update::desktop::install()?
+        } else {
+            update::desktop::uninstall()?
+        };
+        for d in done {
+            println!("{d}");
+        }
         return Ok(());
     }
     if !cli.headless && !cli.print_profile {

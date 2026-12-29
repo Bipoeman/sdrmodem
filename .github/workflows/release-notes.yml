@@ -1,0 +1,44 @@
+# Keeps the notes of published releases in step with CHANGELOG.md: when CHANGELOG.md changes on
+# main (or on a manual run), every release whose section changed gets that section as its notes.
+# Releases that predate the AppImage / dmg packages get the section only (no download guide).
+name: Release notes
+
+on:
+  push:
+    branches: [main]
+    paths: [CHANGELOG.md]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update release notes from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in $(python3 packaging/release-notes.py --versions); do
+            tag="v$v"
+            if ! assets=$(gh release view "$tag" --json assets -q '.assets[].name' 2>/dev/null); then
+              echo "$tag: no release"; continue
+            fi
+            if echo "$assets" | grep -q '\.AppImage$'; then
+              python3 packaging/release-notes.py "$v" > notes.md
+            else
+              python3 packaging/release-notes.py "$v" --plain > notes.md
+            fi
+            current=$(gh release view "$tag" --json body -q .body)
+            if [ "$current" = "$(cat notes.md)" ]; then
+              echo "$tag: unchanged"
+            else
+              gh release edit "$tag" --notes-file notes.md
+              echo "$tag: updated"
+            fi
+          done

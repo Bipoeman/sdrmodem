@@ -1,5 +1,8 @@
-# Builds release archives when a tag like v0.2.0 is pushed (a push to the `release-test`
+# Builds release packages when a tag like v0.2.0 is pushed (a push to the `release-test`
 # branch builds and smoke-tests the same packages without publishing).
+# Packages: Linux AppImage + tar.gz (x86_64, aarch64), macOS .dmg, Windows setup.exe + zip, and
+# SHA256SUMS (the in-app updater refuses a download that doesn't match it). The release notes are
+# the version's section of CHANGELOG.md (packaging/release-notes.py).
 # SDR driver libraries are bundled so no separate driver install is needed:
 #   - Linux: librtlsdr, libairspy, libiio built from source (packaging/build-sdr-libs.sh) in lib/;
 #     only the system libusb is used. install.sh --system adds a udev rule for USB access.
@@ -26,8 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x86_64 }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: linux-aarch64 }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x86_64, arch: x86_64 }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: linux-aarch64, arch: aarch64 }
           - { os: macos-15, target: aarch64-apple-darwin, name: macos-arm64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
     runs-on: ${{ matrix.os }}
@@ -75,8 +78,6 @@ jobs:
           # Ad-hoc signature (required on Apple silicon after the bundle is assembled).
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
-          cp README.md LICENSE packaging/macos/install.sh "$dir/"
-          cp -r examples/profiles "$dir/profiles"
           echo "PKG_DIR=$dir" >> "$GITHUB_ENV"
           echo "PKG_BIN=$app/Contents/MacOS/sdrmodem" >> "$GITHUB_ENV"
       - uses: msys2/setup-msys2@v2
@@ -140,10 +141,51 @@ jobs:
             fi
             echo "::warning::GUI exited at startup with status $rc (no display on the runner?)"
           fi
-      - name: Archive (Linux / macOS)
-        if: runner.os != 'Windows'
+      - name: AppImage (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          packaging/linux/build-appimage.sh "$PKG_DIR" ${{ matrix.arch }} "$PKG_DIR.AppImage"
+          # Smoke test: runs, and loads the driver libraries from inside the AppImage.
+          # (Extract-and-run: no FUSE on the runner.)
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          "./$PKG_DIR.AppImage" --version
+          out=$("./$PKG_DIR.AppImage" --list-devices --log device=debug 2>&1)
+          echo "$out"
+          fail=0
+          for lib in librtlsdr libairspy libiio; do
+            line=$(echo "$out" | grep "loaded $lib from" || true)
+            case "$line" in
+              */usr/bin/../lib/sdrmodem/*) echo "ok: $line" ;;
+              *) echo "::error::AppImage: $lib not loaded from the AppImage: ${line:-not loaded}"; fail=1 ;;
+            esac
+          done
+          "./$PKG_DIR.AppImage" --udev-rules | grep -q SUBSYSTEM
+          exit $fail
+      - name: Archive (Linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: tar czf "$PKG_DIR.tar.gz" "$PKG_DIR"
+      - name: Disk image (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d)/sdrmodem
+          mkdir -p "$stage"
+          cp -R "$PKG_DIR/sdrmodem.app" "$stage/"
+          ln -s /Applications "$stage/Applications"
+          cp README.md LICENSE packaging/macos/install.sh "$stage/"
+          hdiutil create -volname "sdrmodem ${GITHUB_REF_NAME}" -srcfolder "$stage" -ov -format UDZO "$PKG_DIR.dmg"
+          hdiutil verify "$PKG_DIR.dmg"
+          # Smoke test: the app inside the image runs and its signature is intact.
+          mnt=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$PKG_DIR.dmg"
+          "$mnt/sdrmodem.app/Contents/MacOS/sdrmodem" --version
+          codesign --verify --deep --strict "$mnt/sdrmodem.app"
+          test -L "$mnt/Applications"
+          hdiutil detach "$mnt"
       - name: Archive + installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -167,11 +209,40 @@ jobs:
           name: ${{ matrix.name }}
           path: |
             sdrmodem-*.tar.gz
+            sdrmodem-*.AppImage
+            sdrmodem-*.dmg
             sdrmodem-*.zip
             sdrmodem-*-setup.exe
+          if-no-files-found: error
+
+  notes:
+    # Release notes from CHANGELOG.md. A tag without a CHANGELOG section fails the release;
+    # on release-test the Cargo.toml version (or the Unreleased section) is used for a preview.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+            want=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+            [ "$version" = "$want" ] || { echo "::error::tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
+            python3 packaging/release-notes.py "$version" > notes.md
+          else
+            version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+            python3 packaging/release-notes.py "$version" > notes.md \
+              || python3 packaging/release-notes.py Unreleased > notes.md
+          fi
+          cat notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: notes.md
 
   publish:
-    needs: build
+    needs: [build, notes]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -180,9 +251,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
+      - name: Checksums
+        run: |
+          sha256sum sdrmodem-* > SHA256SUMS
+          cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
+          body_path: notes.md
           files: |
             sdrmodem-*.tar.gz
+            sdrmodem-*.AppImage
+            sdrmodem-*.dmg
             sdrmodem-*.zip
             sdrmodem-*-setup.exe
+            SHA256SUMS

@@ -37,6 +37,10 @@ OutputBaseFilename=sdrmodem-v{#AppVersion}-windows-x86_64-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; Self-update runs this installer with /SILENT /UPDATE=1 while sdrmodem is closing:
+; close it if it is still running, and start it again afterwards ([Run], IsUpdate).
+CloseApplications=yes
+RestartApplications=no
 
 [Tasks]
 Name: "addtopath"; Description: "Add sdrmodem to PATH (use it from a terminal)"; GroupDescription: "Command line:"
@@ -59,8 +63,15 @@ Name: "{autodesktop}\sdrmodem"; Filename: "{app}\sdrmodem.exe"; WorkingDir: "{ap
 ; RTL-SDR and Airspy need the WinUSB driver: select the device in Zadig, choose WinUSB, Install Driver.
 Filename: "{app}\zadig.exe"; Description: "Install the USB driver for an RTL-SDR / Airspy now (Zadig: pick the device, WinUSB, Install Driver)"; Flags: postinstall skipifsilent unchecked shellexec waituntilterminated; Check: HasZadig
 Filename: "{app}\sdrmodem.exe"; Description: "Start sdrmodem"; Flags: nowait postinstall skipifsilent
+; Self-update (sdrmodem ran this installer with /UPDATE=1): start the new version, not elevated.
+Filename: "{app}\sdrmodem.exe"; Flags: nowait runasoriginaluser; Check: IsUpdate
 
 [Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;
+
 function HasZadig: Boolean;
 begin
   Result := FileExists(ExpandConstant('{app}\zadig.exe'));

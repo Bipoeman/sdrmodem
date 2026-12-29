@@ -6,6 +6,7 @@ mod audio;
 mod packets;
 mod spectrum;
 mod tab;
+mod updater;
 
 pub use app::InitialProfile;
 

@@ -16,6 +16,7 @@ engine.workspace = true
 gui.workspace = true
 config.workspace = true
 device.workspace = true
+update.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true

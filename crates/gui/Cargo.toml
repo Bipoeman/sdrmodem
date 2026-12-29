@@ -16,6 +16,7 @@ config.workspace = true
 device.workspace = true
 framing.workspace = true
 eframe.workspace = true
+update.workspace = true
 cpal.workspace = true
 rtrb.workspace = true
 anyhow.workspace = true

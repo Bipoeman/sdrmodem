@@ -157,9 +157,31 @@ tool (`sdrmodem --headless …`). Downloads are on the
 
 | Platform | Download | Install |
 |---|---|---|
-| Linux x86_64 / Raspberry Pi (64-bit) | `sdrmodem-<ver>-linux-*.tar.gz` | unpack, then `./install.sh` (per user, `~/.local`) or `sudo ./install.sh --system` (`/usr/local`, what the systemd unit expects). Adds a menu entry with the icon and the `sdrmodem` command. `./install.sh --uninstall` removes it. |
-| macOS (Apple silicon) | `sdrmodem-<ver>-macos-arm64.tar.gz` | unpack, then `./install.sh`: copies `sdrmodem.app` to Applications and links `/usr/local/bin/sdrmodem`. The app is not notarized; the script clears the download quarantine. |
+| Linux x86_64 / Raspberry Pi 4–5 (64-bit OS) | `sdrmodem-<ver>-linux-<arch>.AppImage` | `chmod +x` the file and run it. `./sdrmodem-….AppImage --install-desktop` adds a menu entry, icons and the `sdrmodem` command (`~/.local/bin`); `--uninstall-desktop` removes them. If AppImageLauncher or Gear Lever is installed, let it integrate the AppImage instead. Needs FUSE (`fusermount`, from the `fuse3` package, which desktops already have); without it, run it with `--appimage-extract-and-run`. |
+| Linux, as a service | `sdrmodem-<ver>-linux-<arch>.tar.gz` | unpack, then `./install.sh` (per user, `~/.local`) or `sudo ./install.sh --system` (`/usr/local`, what the systemd unit expects, plus the udev rule). `./install.sh --uninstall` removes it. |
+| macOS (Apple silicon) | `sdrmodem-<ver>-macos-arm64.dmg` | open it and drag sdrmodem to Applications. The app is not notarized: the first time, right-click it and choose Open. For the `sdrmodem` command: `sudo ln -s /Applications/sdrmodem.app/Contents/MacOS/sdrmodem /usr/local/bin/sdrmodem` (or run `install.sh` from the disk image, which does both). |
 | Windows x86_64 | `sdrmodem-<ver>-windows-x86_64-setup.exe` | run it: Start menu entry, optional desktop icon, and `sdrmodem` on PATH. A plain `.zip` is also provided. |
+
+`SHA256SUMS` on each release lists the checksum of every file (`sha256sum -c SHA256SUMS --ignore-missing`).
+
+### Updates
+
+The GUI asks GitHub for the latest release when it starts and shows **⬆ Update vX.Y.Z** in the
+top bar when there is one. The update window shows the release notes and offers:
+
+- **Install and restart:** the AppImage, the macOS app or the Windows installation replaces
+  itself. The download is checked against the release's `SHA256SUMS` first; if it doesn't
+  match, nothing is changed. On Windows the new installer runs silently and starts sdrmodem
+  again when it is done.
+- **Skip this version**, or **Later**.
+
+Copies installed from the tar.gz or zip archives, source builds and distribution packages only
+get the notice and a link to the download page. The check sends nothing but a request for the
+latest release (GitHub sees the IP address and `sdrmodem/<version>` as the client). Turn it
+off under **Help → Check for updates at startup**, or set `SDRMODEM_NO_UPDATE_CHECK=1`.
+Headless runs never check. From a terminal: `sdrmodem --check-update`, `sdrmodem --update`.
+
+Release notes for every version are in [CHANGELOG.md](CHANGELOG.md).
 
 The RTL-SDR, Airspy and Pluto driver libraries (librtlsdr 2.0.3, libairspy from upstream commit fc61ab6,
 libiio 0.26) are bundled in every package, so nothing else needs installing; they are loaded
@@ -167,9 +189,10 @@ in preference to any system copy.
 
 - **Linux:** the only system requirement is libusb (`libusb-1.0-0`, present on practically
   every distribution). USB access for non-root users needs a udev rule:
-  `sudo ./install.sh --system` installs `60-sdrmodem.rules`; for a per-user install run
-  `sudo cp 60-sdrmodem.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules`, then
-  replug the device. A Pluto on its network link (`ip:192.168.2.1`) needs no rule.
+  `sudo ./install.sh --system` installs `60-sdrmodem.rules`; otherwise (AppImage, per-user
+  install) run
+  `sdrmodem --udev-rules | sudo tee /etc/udev/rules.d/60-sdrmodem.rules && sudo udevadm control --reload-rules`,
+  then replug the device. A Pluto on its network link (`ip:192.168.2.1`) needs no rule.
 - **macOS:** everything, including libusb, is inside `sdrmodem.app`.
 - **Windows:** the DLLs sit next to `sdrmodem.exe`. RTL-SDR and Airspy still need the WinUSB
   driver: the installer includes Zadig (Start menu → *sdrmodem USB driver (Zadig)*; pick the
