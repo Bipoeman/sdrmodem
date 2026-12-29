@@ -116,6 +116,7 @@ fn sx_format(cfg: &ChannelConfig) -> Sx127xFormat {
             _ => CrcType::Ccitt,
         },
         whitening: s.whitening,
+        preamble_bits: 0,
     }
 }
 

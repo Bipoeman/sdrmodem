@@ -430,6 +430,9 @@ pub struct Sx127xConfig {
     pub whitening: bool,
     /// Swap the meaning of +/- deviation.
     pub invert: bool,
+    /// Alternating preamble bits required right before the sync word (like the chip's
+    /// RegPreambleDetect); filters false syncs on noise. 0 disables the check.
+    pub preamble_detect: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -452,6 +455,7 @@ impl Default for Sx127xConfig {
             crc: "ccitt".into(),
             whitening: false,
             invert: false,
+            preamble_detect: 8,
         }
     }
 }
