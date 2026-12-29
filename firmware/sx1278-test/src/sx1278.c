@@ -84,6 +84,10 @@
 #define OPMODE_LF 0x08 /* LowFrequencyModeOn: band 2/3 (< 525 MHz) */
 
 static int lora_mode;
+uint8_t sx_partial[32];
+uint16_t sx_partial_len;
+uint8_t sx_partial_flags;
+volatile uint32_t sx_partial_count;
 static struct sx_fsk_cfg fsk;
 static struct sx_lora_cfg lora;
 static uint32_t freq_hz = 433500000;
@@ -486,16 +490,23 @@ static int fsk_rx_poll(struct sx_packet *p)
 	}
 	if (!fsk_sync_seen)
 		return 0;
+	/* PayloadReady/CrcOk are cleared as soon as the FIFO is empty, so keep the last
+	 * byte of the packet in the FIFO until PayloadReady has been seen. */
 	uint8_t f2;
 	for (;;) {
 		f2 = sx_read(F_IRQ_FLAGS2);
+		if (f2 & 0x04) /* PayloadReady */
+			break;
 		if (f2 & 0x40) /* FifoEmpty */
 			break;
+		uint32_t expected = fsk.variable ? (fsk_count >= 1 ? 1u + p->data[0] : 0) : fsk.fixed_len;
+		if (expected && (uint32_t)fsk_count + 1 >= expected)
+			break; /* wait for PayloadReady before taking the last byte */
 		uint8_t b = sx_read(REG_FIFO);
 		if (fsk_count < sizeof(p->data))
 			p->data[fsk_count++] = b;
 	}
-	if (f2 & 0x04) { /* PayloadReady: drain the rest */
+	if (f2 & 0x04) { /* PayloadReady: CRC result is valid now; drain the rest */
 		uint8_t crc_ok = (f2 & 0x02) != 0;
 		while (!(sx_read(F_IRQ_FLAGS2) & 0x40)) {
 			uint8_t b = sx_read(REG_FIFO);
@@ -518,8 +529,13 @@ static int fsk_rx_poll(struct sx_packet *p)
 	}
 	/* Sync seen but no packet: restart after the longest possible packet. */
 	uint32_t maxbytes = fsk.variable ? 257 : fsk.fixed_len + 2;
-	if (millis() - fsk_sync_ms > (maxbytes * 8 * 1000) / fsk.bitrate + 100)
+	if (millis() - fsk_sync_ms > (maxbytes * 8 * 1000) / fsk.bitrate + 100) {
+		sx_partial_len = fsk_count;
+		memcpy(sx_partial, p->data, fsk_count < sizeof(sx_partial) ? fsk_count : sizeof(sx_partial));
+		sx_partial_flags = f2;
+		sx_partial_count++;
 		sx_rx_start();
+	}
 	return 0;
 }
 

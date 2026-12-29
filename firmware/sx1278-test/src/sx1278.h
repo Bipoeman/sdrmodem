@@ -78,3 +78,9 @@ void sx_reset_pulse(void);      /* pulse RST; chip back to FSK defaults */
 int sx_rst_fault(void);         /* last pulse found A7 held high externally */
 void sx_select(int to_lora);    /* switch modem (via sleep), end in standby */
 void sx_mode(uint8_t mode);     /* raw RegOpMode mode bits */
+
+/* Debug: last FSK reception that matched the sync word but never completed. */
+extern uint8_t sx_partial[32];
+extern uint16_t sx_partial_len;
+extern uint8_t sx_partial_flags;
+extern volatile uint32_t sx_partial_count;

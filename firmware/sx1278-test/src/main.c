@@ -48,13 +48,15 @@ static void out(const char *fmt, ...)
 
 /* ---- configuration state ---- */
 
-static struct sx_fsk_cfg fsk = {
+static const struct sx_fsk_cfg fsk_defaults = {
 	.bitrate = 4800, .fdev = 5000, .sync = {0x01, 0x01, 0x01, 0x01}, .sync_len = 4,
 	.variable = 1, .fixed_len = 16, .crc = SX_CRC_CCITT, .preamble = 3,
 };
-static struct sx_lora_cfg lora = {
+static const struct sx_lora_cfg lora_defaults = {
 	.sf = 7, .bw = 125000, .cr = 5, .sync = 0x12, .preamble = 8, .len = 16, .crc = 1, .ldro = -1,
 };
+static struct sx_fsk_cfg fsk;
+static struct sx_lora_cfg lora;
 static uint32_t freq = 433500000;
 static int power = 2;
 static int rx_on;
@@ -151,7 +153,7 @@ static char *next_tok(char **p)
 
 static int cmd_fsk(char *args)
 {
-	struct sx_fsk_cfg c = fsk;
+	struct sx_fsk_cfg c = fsk_defaults; /* every fsk command starts from defaults */
 	char *t;
 	while ((t = next_tok(&args))) {
 		char *v = strchr(t, '=');
@@ -215,7 +217,7 @@ static int cmd_fsk(char *args)
 
 static int cmd_lora(char *args)
 {
-	struct sx_lora_cfg c = lora;
+	struct sx_lora_cfg c = lora_defaults;
 	char *t;
 	while ((t = next_tok(&args))) {
 		char *v = strchr(t, '=');
@@ -559,6 +561,8 @@ int main(void)
 	gpio_mode_setup(GPIOC, GPIO_MODE_OUTPUT, GPIO_PUPD_NONE, GPIO13);
 	gpio_clear(GPIOC, GPIO13);
 
+	fsk = fsk_defaults;
+	lora = lora_defaults;
 	usb_cdc_init();
 	chip_version = sx_init();
 	sx_fsk_apply(&fsk);
@@ -580,6 +584,13 @@ int main(void)
 			} else if (ll < sizeof(line) - 1) {
 				line[ll++] = (char)c;
 			}
+		}
+		static uint32_t partial_seen;
+		if (sx_partial_count != partial_seen) {
+			partial_seen = sx_partial_count;
+			out("rxdbg incomplete bytes=%u flags2=%02x first=", sx_partial_len, sx_partial_flags);
+			print_hex(sx_partial, sx_partial_len < 32 ? sx_partial_len : 32);
+			out("\r\n");
 		}
 		if (rx_on && sx_rx_poll(&pkt)) {
 			report_packet(&pkt);

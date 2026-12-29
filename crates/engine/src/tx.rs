@@ -147,11 +147,14 @@ pub fn transmission_bits(
 
     if mode == Mode::Sx127x {
         let fmt = sx_format(cfg);
+        // A receiving SX127x has to finish the previous packet, restart RX and detect the
+        // preamble again: give back-to-back packets >= 4 ms of preamble (3 bytes minimum).
+        let between = ((cfg.sx127x_or_default().bitrate * 0.004 / 8.0).ceil() as usize).max(3);
         for (i, f) in frames.iter().enumerate() {
             bits.extend(sx_encode(
                 &fmt,
                 f,
-                if i == 0 { delay_bytes.max(3) } else { 3 },
+                if i == 0 { delay_bytes.max(3) } else { between },
             ));
         }
         bits.extend(std::iter::repeat_n(0u8, 8 * tail_bytes.min(4)));

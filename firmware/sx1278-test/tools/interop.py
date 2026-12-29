@@ -214,7 +214,7 @@ def main():
     ap.add_argument("cases", nargs="*")
     ap.add_argument("--dir", choices=["both", "sx2sdr", "sdr2sx"], default="both")
     ap.add_argument("--count", type=int, default=5)
-    ap.add_argument("--tx-atten", type=float, default=60.0)
+    ap.add_argument("--tx-atten", type=float, default=40.0)
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
     if a.list:
