@@ -5,6 +5,7 @@
 
 pub mod afsk;
 pub mod fsk;
+pub mod lora;
 pub mod pll;
 pub mod psk;
 

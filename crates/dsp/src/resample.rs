@@ -161,6 +161,84 @@ impl<T: Sample> MultiStageDecimator<T> {
     }
 }
 
+/// Arbitrary-ratio resampler: windowed-sinc polyphase filter (64 phases × 24 taps, linear
+/// interpolation between phases). Streaming; low-passes to 0.45 × the lower of the two rates.
+pub struct FracResampler<T: Sample> {
+    /// Input samples per output sample.
+    step: f64,
+    /// Position of the next output, in input samples relative to `hist[0]`.
+    pos: f64,
+    phases: Vec<Vec<f32>>,
+    hist: Vec<T>,
+}
+
+impl<T: Sample> FracResampler<T> {
+    const PHASES: usize = 64;
+    const TAPS: usize = 24;
+
+    pub fn new(in_rate: f64, out_rate: f64) -> Self {
+        let step = in_rate / out_rate;
+        // Cut-off relative to the input rate.
+        let fc = 0.45 * (1.0 / step).min(1.0);
+        let taps = Self::TAPS;
+        let win = Window::kaiser_for_atten(70.0);
+        let phases = (0..=Self::PHASES)
+            .map(|p| {
+                let mu = p as f64 / Self::PHASES as f64;
+                let mut h: Vec<f64> = (0..taps)
+                    .map(|k| {
+                        // Tap k weighs input sample (i - TAPS/2 + 1 + k) for output time i + mu.
+                        let t = k as f64 - (taps as f64 / 2.0 - 1.0) - mu;
+                        let w = win.coef_at((t + taps as f64 / 2.0) / taps as f64);
+                        2.0 * fc * crate::design::sinc(2.0 * fc * t) * w
+                    })
+                    .collect();
+                let g: f64 = h.iter().sum();
+                h.iter_mut().for_each(|x| *x /= g);
+                h.iter().rev().map(|&x| x as f32).collect()
+            })
+            .collect();
+        Self {
+            step,
+            pos: (taps / 2 - 1) as f64,
+            phases,
+            hist: vec![T::default(); taps - 1],
+        }
+    }
+
+    pub fn ratio(&self) -> f64 {
+        1.0 / self.step
+    }
+
+    pub fn process(&mut self, input: &[T], out: &mut Vec<T>) {
+        self.hist.extend_from_slice(input);
+        let taps = Self::TAPS;
+        let half = taps / 2 - 1;
+        while self.pos + (taps - half) as f64 <= self.hist.len() as f64 {
+            let i = self.pos.floor();
+            let mu = (self.pos - i) * Self::PHASES as f64;
+            let p = mu.floor() as usize;
+            let f = (mu - p as f64) as f32;
+            let start = i as usize - half;
+            let x = &self.hist[start..start + taps];
+            // Coefficients are stored reversed (convolution order).
+            let (h0, h1) = (&self.phases[p], &self.phases[p + 1]);
+            let mut acc = T::default();
+            for k in 0..taps {
+                let c = h0[taps - 1 - k] * (1.0 - f) + h1[taps - 1 - k] * f;
+                acc = acc + x[k] * c;
+            }
+            out.push(acc);
+            self.pos += self.step;
+        }
+        let drop = (self.pos.floor() as usize).saturating_sub(half);
+        if drop > 0 {
+            self.hist.drain(..drop);
+            self.pos -= drop as f64;
+        }
+    }
+}
+
 fn largest_prime_factor(mut n: usize) -> usize {
     let mut largest = 1;
     let mut p = 2;
@@ -210,6 +288,41 @@ mod tests {
     use super::*;
     use crate::nco::Nco;
     use crate::C32;
+
+    #[test]
+    fn frac_resampler_keeps_tone_and_rate() {
+        for &(fi, fo) in &[
+            (600_000.0, 500_000.0),
+            (2_400_000.0, 500_000.0),
+            (240_000.0, 250_000.0),
+        ] {
+            let mut r = FracResampler::<C32>::new(fi, fo);
+            let f = 31_250.0;
+            let mut nco = Nco::new(f / fi);
+            let x: Vec<C32> = (0..200_000).map(|_| nco.next_sample()).collect();
+            let mut y = Vec::new();
+            for c in x.chunks(777) {
+                r.process(c, &mut y);
+            }
+            let expect = 200_000.0 * fo / fi;
+            assert!(
+                (y.len() as f64 - expect).abs() < 20.0,
+                "{fi}->{fo}: {}",
+                y.len()
+            );
+            // Frequency and amplitude preserved.
+            let tail = &y[1000..y.len() - 100];
+            let mut ph = 0.0f64;
+            for w in tail.windows(2) {
+                ph += (w[1] * w[0].conj()).arg() as f64;
+            }
+            let fm = ph / (tail.len() - 1) as f64 / (2.0 * std::f64::consts::PI) * fo;
+            assert!((fm - f).abs() < 1.0, "{fi}->{fo}: {fm}");
+            let a = tail.iter().map(|v| v.norm()).fold(0.0f32, f32::max);
+            let b = tail.iter().map(|v| v.norm()).fold(9.0f32, f32::min);
+            assert!(a < 1.01 && b > 0.99, "{fi}->{fo}: amp {b}..{a}");
+        }
+    }
 
     #[test]
     fn avoids_prime_decimation() {

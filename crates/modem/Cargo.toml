@@ -12,6 +12,7 @@ name = "modem"
 
 [dependencies]
 dsp.workspace = true
+framing.workspace = true
 num-complex.workspace = true
 rustfft.workspace = true
 

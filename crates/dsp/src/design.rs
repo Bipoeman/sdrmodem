@@ -21,8 +21,14 @@ impl Window {
         if len <= 1 {
             return 1.0;
         }
-        let m = (len - 1) as f64;
-        let x = n as f64 / m;
+        self.coef_at(n as f64 / (len - 1) as f64)
+    }
+
+    /// Window value at continuous position `x` in 0..=1 (0 outside).
+    pub fn coef_at(self, x: f64) -> f64 {
+        if !(0.0..=1.0).contains(&x) {
+            return 0.0;
+        }
         match self {
             Window::Rectangular => 1.0,
             Window::Hamming => 0.54 - 0.46 * (2.0 * PI * x).cos(),
@@ -62,7 +68,7 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
-fn sinc(x: f64) -> f64 {
+pub(crate) fn sinc(x: f64) -> f64 {
     if x.abs() < 1e-12 {
         1.0
     } else {

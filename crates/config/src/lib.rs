@@ -125,10 +125,13 @@ pub enum Mode {
         alias = "rfm98"
     )]
     Sx127x,
+    /// LoRa chirp spread spectrum (SX127x / SX126x LoRa modem). Parameters in `[lora]`.
+    #[serde(alias = "lora_sx127x", alias = "css")]
+    Lora,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 11] = [
+    pub const ALL: [Mode; 12] = [
         Mode::Afsk1200,
         Mode::Afsk300,
         Mode::V23,
@@ -140,6 +143,7 @@ impl Mode {
         Mode::Bpsk,
         Mode::Qpsk,
         Mode::Sx127x,
+        Mode::Lora,
     ];
 
     pub fn label(self) -> &'static str {
@@ -155,12 +159,13 @@ impl Mode {
             Mode::Bpsk => "bpsk",
             Mode::Qpsk => "qpsk",
             Mode::Sx127x => "sx127x",
+            Mode::Lora => "lora",
         }
     }
 
-    /// AX.25 / FX.25 / IL2P framing (everything except SX127x).
+    /// AX.25 / FX.25 / IL2P framing (everything except SX127x FSK and LoRa).
     pub fn is_ax25(self) -> bool {
-        self != Mode::Sx127x
+        !matches!(self, Mode::Sx127x | Mode::Lora)
     }
 }
 
@@ -368,6 +373,9 @@ pub struct ChannelConfig {
     /// Settings for `mode = "gmsk"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gmsk: Option<GmskConfig>,
+    /// Settings for `mode = "lora"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lora: Option<LoraConfig>,
     /// Receive framing (default AX.25 family). Satellites with GomSpace radios use AX100.
     #[serde(default, skip_serializing_if = "is_default_framing")]
     pub framing: RxFraming,
@@ -403,6 +411,110 @@ fn is_default_framing(f: &RxFraming) -> bool {
 
 fn default_afc_range() -> f64 {
     5_000.0
+}
+
+/// LoRa modem settings, mirroring the SX127x LoRa registers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LoraConfig {
+    /// Spreading factor 6..12 (SF6 needs the implicit header).
+    pub sf: u8,
+    /// Bandwidth in Hz: 7800, 10400, 15600, 20800, 31250, 41700, 62500, 125000, 250000, 500000.
+    pub bandwidth: f64,
+    /// Coding rate denominator: 5..8 for 4/5..4/8 (TX, and RX with the implicit header).
+    pub coding_rate: u8,
+    /// Sync word as hex ("12" private networks, "34" LoRaWAN).
+    pub sync_word: String,
+    /// Preamble length in symbols (TX). The receiver accepts any length from 5.
+    pub preamble: u16,
+    /// Implicit header: no header on air; length, coding rate and CRC must be configured.
+    pub implicit_header: bool,
+    /// Payload length in bytes for the implicit header.
+    pub length: u16,
+    /// Payload CRC (TX; RX with the implicit header).
+    pub crc: bool,
+    /// Low-data-rate optimisation: "auto" (symbols longer than 16 ms, like the chip), "on", "off".
+    pub ldro: String,
+    /// Inverted IQ (LoRaWAN downlinks).
+    pub invert_iq: bool,
+}
+
+impl Default for LoraConfig {
+    fn default() -> Self {
+        Self {
+            sf: 7,
+            bandwidth: 125_000.0,
+            coding_rate: 5,
+            sync_word: "12".into(),
+            preamble: 8,
+            implicit_header: false,
+            length: 16,
+            crc: true,
+            ldro: "auto".into(),
+            invert_iq: false,
+        }
+    }
+}
+
+impl LoraConfig {
+    pub const BANDWIDTHS: [f64; 10] = [
+        7_800.0, 10_400.0, 15_600.0, 20_800.0, 31_250.0, 41_700.0, 62_500.0, 125_000.0, 250_000.0,
+        500_000.0,
+    ];
+
+    pub fn sync_byte(&self) -> Result<u8> {
+        let h = self.sync_word.trim().trim_start_matches("0x");
+        u8::from_str_radix(h, 16).map_err(|_| {
+            ConfigError::Invalid(format!(
+                "lora sync_word '{}' must be one hex byte",
+                self.sync_word
+            ))
+        })
+    }
+
+    /// Low-data-rate optimisation after resolving "auto".
+    pub fn ldro_on(&self) -> bool {
+        match self.ldro.to_ascii_lowercase().as_str() {
+            "on" | "true" | "1" => true,
+            "off" | "false" | "0" => false,
+            _ => (1u32 << self.sf.clamp(6, 12)) as f64 / self.bandwidth > 0.016,
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.sync_byte()?;
+        let bad = |m: String| Err(ConfigError::Invalid(m));
+        if !(6..=12).contains(&self.sf) {
+            return bad(format!("lora sf {} outside 6..12", self.sf));
+        }
+        if self.sf == 6 && !self.implicit_header {
+            return bad("lora sf 6 needs implicit_header = true".into());
+        }
+        if !(5..=8).contains(&self.coding_rate) {
+            return bad(format!(
+                "lora coding_rate {} must be 5..8 (4/5..4/8)",
+                self.coding_rate
+            ));
+        }
+        if !(7_000.0..=500_000.0).contains(&self.bandwidth) {
+            return bad(format!(
+                "lora bandwidth {} outside 7.8k..500k",
+                self.bandwidth
+            ));
+        }
+        if !(1..=255).contains(&self.length) {
+            return bad(format!("lora length {} outside 1..255", self.length));
+        }
+        if !(5..=1000).contains(&self.preamble) {
+            return bad(format!("lora preamble {} outside 5..1000", self.preamble));
+        }
+        if !["auto", "on", "off", "true", "false", "1", "0"]
+            .contains(&self.ldro.to_ascii_lowercase().as_str())
+        {
+            return bad(format!("lora ldro '{}' must be auto, on or off", self.ldro));
+        }
+        Ok(())
+    }
 }
 
 /// SX127x FSK packet-engine settings, mirroring the chip's registers.
@@ -531,6 +643,7 @@ impl ChannelConfig {
             enabled: true,
             sx127x: (mode == Mode::Sx127x).then(Sx127xConfig::default),
             gmsk: (mode == Mode::Gmsk).then(GmskConfig::default),
+            lora: (mode == Mode::Lora).then(LoraConfig::default),
             psk: matches!(mode, Mode::Bpsk | Mode::Qpsk).then(PskConfig::default),
             framing: RxFraming::Ax25,
             ccsds: None,
@@ -549,6 +662,10 @@ impl ChannelConfig {
 
     pub fn gmsk_or_default(&self) -> GmskConfig {
         self.gmsk.clone().unwrap_or_default()
+    }
+
+    pub fn lora_or_default(&self) -> LoraConfig {
+        self.lora.clone().unwrap_or_default()
     }
 
     /// SX127x settings (defaults when the table is absent).
@@ -717,6 +834,9 @@ impl Profile {
                     c.sx127x
                         .get_or_insert_with(Sx127xConfig::default)
                         .validate()?;
+                }
+                if c.mode == Mode::Lora {
+                    c.lora.get_or_insert_with(LoraConfig::default).validate()?;
                 }
                 if c.kiss_port.is_none() {
                     while used.contains(&next) {

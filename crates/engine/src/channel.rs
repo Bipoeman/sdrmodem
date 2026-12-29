@@ -28,6 +28,7 @@ use framing::sx127x::{CrcType, LengthMode, Sx127xDeframer, Sx127xFormat};
 use framing::Frame;
 use modem::afsk::{AfskDemod, AfskParams, AfskTuning};
 use modem::fsk::{FskDemod, FskParams, FskTuning};
+use modem::lora::{LoraDemod, LoraFrame, LoraParams};
 use modem::psk::{PskDemod, PskParams};
 use modem::{AudioDemodulator, SoftBit};
 
@@ -105,6 +106,15 @@ pub fn channel_plan(cfg: &ChannelConfig) -> Plan {
                 g.freq_tolerance,
             )
         }
+        Mode::Lora => {
+            // The receiver tolerates carrier offsets up to BW/4.
+            let bw = cfg.lora_or_default().bandwidth;
+            Plan {
+                min_rate: 4.0 * bw,
+                passband: 0.75 * bw,
+                front: FrontEndKind::Complex,
+            }
+        }
         Mode::Sx127x => {
             let s = cfg.sx127x_or_default();
             let passband = s.deviation + 0.75 * s.bitrate + s.freq_tolerance;
@@ -156,7 +166,24 @@ pub fn psk_audio_carrier(cfg: &ChannelConfig) -> f64 {
     }
 }
 
-/// The demodulator: real-input (FM-audio family) or the PSK chain.
+/// LoRa modem parameters of a channel.
+pub fn lora_params(cfg: &ChannelConfig) -> LoraParams {
+    let l = cfg.lora_or_default();
+    LoraParams {
+        sf: l.sf.clamp(6, 12),
+        bw: l.bandwidth,
+        cr: l.coding_rate.clamp(5, 8) - 4,
+        crc: l.crc,
+        implicit: l.implicit_header || l.sf <= 6,
+        implicit_len: l.length.max(1) as usize,
+        ldro: l.ldro_on(),
+        sync_word: l.sync_byte().unwrap_or(0x12),
+        preamble: l.preamble.max(5),
+        invert_iq: l.invert_iq,
+    }
+}
+
+/// The demodulator: real-input (FM-audio family), the PSK chain, or LoRa.
 enum Demod {
     Audio(Box<dyn AudioDemodulator>),
     Psk {
@@ -166,6 +193,12 @@ enum Demod {
         lpf: Fir<C32>,
         cbuf: Vec<C32>,
     },
+    /// Complex baseband only; produces whole packets (no bit stream).
+    Lora {
+        lora: Box<LoraDemod>,
+        rate: f64,
+        frames: Vec<LoraFrame>,
+    },
 }
 
 impl Demod {
@@ -173,24 +206,28 @@ impl Demod {
         match self {
             Demod::Audio(d) => d.sample_rate(),
             Demod::Psk { psk, .. } => psk.sample_rate(),
+            Demod::Lora { rate, .. } => *rate,
         }
     }
     fn dcd(&self) -> bool {
         match self {
             Demod::Audio(d) => d.dcd(),
             Demod::Psk { psk, .. } => psk.dcd(),
+            Demod::Lora { lora, .. } => lora.busy(),
         }
     }
     fn set_scope(&mut self, on: bool) {
         match self {
             Demod::Audio(d) => d.set_scope(on),
             Demod::Psk { psk, .. } => psk.set_scope(on),
+            Demod::Lora { .. } => {}
         }
     }
     fn drain_scope(&mut self, out: &mut Vec<[f32; 2]>) {
         match self {
             Demod::Audio(d) => d.drain_scope(out),
             Demod::Psk { psk, .. } => psk.drain_scope(out),
+            Demod::Lora { .. } => {}
         }
     }
     /// Real input (audio / discriminator output).
@@ -207,6 +244,8 @@ impl Demod {
                 cbuf.extend(audio.iter().map(|&a| lpf.filter(down.next_sample() * a)));
                 psk.process(cbuf, out);
             }
+            // LoRa needs complex baseband.
+            Demod::Lora { .. } => {}
         }
     }
     /// Complex baseband input (RF-PSK).
@@ -284,6 +323,8 @@ enum Bits {
     },
     /// Works on soft symbols (Viterbi).
     Concat(Box<ConcatDeframer>),
+    /// The demodulator delivers whole frames (LoRa).
+    None,
 }
 
 fn concat_params(cfg: &ChannelConfig) -> ConcatParams {
@@ -482,9 +523,17 @@ impl ChannelRx {
                     Bits::Sx127x(Sx127xDeframer::new(sx127x_format(cfg))),
                 )
             }
+            Mode::Lora => (
+                Demod::Lora {
+                    lora: Box::new(LoraDemod::new(lora_params(cfg), rate)),
+                    rate,
+                    frames: Vec::new(),
+                },
+                Bits::None,
+            ),
         };
         let bits = match (cfg.framing, cfg.mode) {
-            (_, Mode::Sx127x) => bits,
+            (_, Mode::Sx127x | Mode::Lora) => bits,
             (config::RxFraming::Ax25, _) => bits,
             (config::RxFraming::Ax100Rs, _) => ax100(Ax100Mode::Rs),
             (config::RxFraming::Ax100Asm, _) => ax100(Ax100Mode::AsmGolay),
@@ -589,6 +638,44 @@ impl ChannelRx {
         }
         self.audio.clear();
         match &mut fe.kind {
+            FrontEnd::Complex if matches!(self.demod, Demod::Lora { .. }) => {
+                let bb = std::mem::take(&mut fe.baseband);
+                self.clock += bb.len() as u64;
+                self.raw_frames.clear();
+                self.raw_src.clear();
+                if let Demod::Lora { lora, frames, .. } = &mut self.demod {
+                    frames.clear();
+                    lora.process(&bb, frames);
+                    self.freq_offset = lora.freq_offset();
+                    for f in frames.drain(..) {
+                        tracing::debug!(
+                            len = f.payload.len(),
+                            crc = ?f.crc_ok,
+                            cr = f.cr,
+                            snr_db = format!("{:.1}", f.snr_db),
+                            cfo_hz = format!("{:.0}", f.cfo_hz),
+                            corrected = f.corrected,
+                            "lora packet"
+                        );
+                        self.stats.corrected += f.corrected as u64;
+                        if f.crc_ok == Some(false) {
+                            self.stats.bad += 1;
+                            continue;
+                        }
+                        self.stats.raw += 1;
+                        self.raw_frames.push(Frame {
+                            data: f.payload,
+                            end_bit: f.end_sample,
+                        });
+                        self.raw_src.push(3);
+                    }
+                }
+                if let Some(f) = self.front.as_mut() {
+                    f.baseband = bb;
+                }
+                self.dedupe(out);
+                return;
+            }
             FrontEnd::Complex => {
                 let bb = std::mem::take(&mut fe.baseband);
                 self.clock += bb.len() as u64;
@@ -686,6 +773,7 @@ impl ChannelRx {
                 self.stats.bad += deframer.failed - f0;
                 self.stats.corrected += deframer.corrected - c0;
             }
+            Bits::None => {}
             Bits::Sx127x(d) => {
                 let before = d.bad_crc;
                 d.push(&self.hard, &mut self.raw_frames);
@@ -750,8 +838,13 @@ impl ChannelRx {
             }
         }
 
-        // De-duplicate across decoders: a clean FX.25 block also decodes as plain HDLC (up to a
-        // block later). Identical frames from the *same* decoder are genuine repeats and kept.
+        self.dedupe(out);
+    }
+
+    /// De-duplicate `raw_frames` across decoders into `out`: a clean FX.25 block also decodes
+    /// as plain HDLC (up to a block later). Identical frames from the *same* decoder are
+    /// genuine repeats and kept.
+    fn dedupe(&mut self, out: &mut Vec<Frame>) {
         let window = 2 * self.demod.sample_rate() as u64;
         while self
             .recent

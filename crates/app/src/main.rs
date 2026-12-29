@@ -89,6 +89,12 @@ struct Cli {
     #[arg(long = "sx", value_name = "KEY=VALUE")]
     sx: Vec<String>,
 
+    /// LoRa setting for the first channel, repeatable: --lora sf=9 --lora bandwidth=125000
+    /// (keys: sf, bandwidth, coding_rate, sync_word, preamble, implicit_header, length, crc,
+    /// ldro, invert_iq).
+    #[arg(long = "lora", value_name = "KEY=VALUE")]
+    lora: Vec<String>,
+
     /// GMSK setting for the first channel, repeatable: --gmsk baud=9600 --gmsk scrambler=true
     /// (keys: baud, deviation, freq_tolerance, scrambler, invert).
     #[arg(long = "gmsk", value_name = "KEY=VALUE")]
@@ -300,6 +306,19 @@ fn build_profile(cli: &Cli) -> Result<Profile> {
                 &cli.sx,
                 &["sync_word"],
             )?);
+        }
+        if !cli.lora.is_empty() {
+            if ch.mode != Mode::Lora {
+                bail!("--lora needs --mode lora");
+            }
+            ch.lora = Some(merge_settings(
+                ch.lora.clone().unwrap_or_default(),
+                &cli.lora,
+                &["sync_word", "ldro"],
+            )?);
+        }
+        if ch.mode == Mode::Lora && ch.lora.is_none() {
+            ch.lora = Some(Default::default());
         }
         if !cli.gmsk.is_empty() {
             if ch.mode != Mode::Gmsk {

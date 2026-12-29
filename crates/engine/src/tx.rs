@@ -79,6 +79,8 @@ fn baud_of(mode: Mode, cfg: &ChannelConfig) -> f64 {
         Mode::G3ruh19200 => 19200.0,
         Mode::Gmsk => cfg.gmsk_or_default().baud,
         Mode::Sx127x => cfg.sx127x_or_default().bitrate,
+        // Chip rate (only used for timing estimates; LoRa has its own air-time formula).
+        Mode::Lora => cfg.lora_or_default().bandwidth,
         Mode::Qpsk2400 => 2400.0,
         Mode::Bpsk | Mode::Qpsk => cfg.psk_or_default().baud,
     }
@@ -95,6 +97,7 @@ fn default_deviation(mode: Mode, cfg: &ChannelConfig) -> f64 {
             g.deviation.unwrap_or(g.baud / 4.0)
         }
         Mode::Sx127x => cfg.sx127x_or_default().deviation,
+        Mode::Lora => 0.0,
         Mode::Qpsk2400 => 3000.0,
         Mode::Bpsk | Mode::Qpsk => 0.0,
     }
@@ -145,6 +148,10 @@ pub fn transmission_bits(
     let tail_bytes = ((tx.txtail_ms as f64 / 1000.0 * baud / 8.0).ceil() as usize).max(1);
     let mut bits = Vec::new();
 
+    if mode == Mode::Lora {
+        // LoRa is modulated straight from the payloads (see `modulate_frames`).
+        return bits;
+    }
     if mode == Mode::Sx127x {
         let fmt = sx_format(cfg);
         // A receiving SX127x has to finish the previous packet, restart RX and detect the
@@ -230,6 +237,44 @@ pub fn transmission_bits(
         bits.iter_mut().for_each(|b| *b = s.bit(*b));
     }
     bits
+}
+
+/// Silence between back-to-back LoRa packets (the receiving chip restarts RX).
+const LORA_GAP_S: f64 = 0.01;
+
+/// Air time of one transmission of `frames`, seconds.
+pub fn tx_seconds(mode: Mode, cfg: &ChannelConfig, tx: &TxConfig, frames: &[Vec<u8>]) -> f64 {
+    if mode == Mode::Lora {
+        let p = crate::channel::lora_params(cfg);
+        let n = frames.len() as f64;
+        return frames.iter().map(|f| p.airtime(f.len())).sum::<f64>()
+            + LORA_GAP_S * (n - 1.0).max(0.0);
+    }
+    transmission_bits(mode, cfg, tx, frames).len() as f64 / baud_of(mode, cfg)
+}
+
+/// Frames → modulated samples for a sink of `kind` at `rate`, carrier `offset` Hz from the
+/// sink centre. `None` if the mode cannot be sent through this kind of sink.
+pub fn modulate_frames(
+    mode: Mode,
+    cfg: &ChannelConfig,
+    tx: &TxConfig,
+    frames: &[Vec<u8>],
+    kind: TxKind,
+    rate: f64,
+    offset: f64,
+) -> Option<Modulated> {
+    if mode == Mode::Lora {
+        if kind != TxKind::Iq {
+            return None;
+        }
+        let p = crate::channel::lora_params(cfg);
+        let mut iq = modem::lora::modulate(&p, frames, rate, offset, LORA_GAP_S);
+        iq.iter_mut().for_each(|x| *x *= 0.7);
+        return Some(Modulated::Iq(iq));
+    }
+    let bits = transmission_bits(mode, cfg, tx, frames);
+    Some(modulate(mode, cfg, tx, &bits, kind, rate, offset))
 }
 
 /// Modulated output of one transmission.
@@ -561,13 +606,25 @@ fn run_worker(mut s: TxSetup, rx: Receiver<TxRequest>) {
                 continue;
             }
             // Take as many frames as fit in the watchdog limit.
-            let baud = baud_of(c.mode, &c.cfg);
-            let max_bits = (c.tx.max_tx_s * baud) as usize;
+            let max_payload = if c.mode == Mode::Lora {
+                255
+            } else {
+                usize::MAX
+            };
             let mut batch = Vec::new();
             while let Some(f) = c.queue.front() {
+                if f.len() > max_payload {
+                    c.queue.pop_front();
+                    c.shared.refused.fetch_add(1, Ordering::Relaxed);
+                    note(
+                        &s,
+                        "LoRa payload longer than 255 bytes; dropped".into(),
+                        true,
+                    );
+                    continue;
+                }
                 batch.push(f.clone());
-                let bits = transmission_bits(c.mode, &c.cfg, &c.tx, &batch);
-                if bits.len() > max_bits {
+                if tx_seconds(c.mode, &c.cfg, &c.tx, &batch) > c.tx.max_tx_s {
                     batch.pop();
                     if batch.is_empty() {
                         c.queue.pop_front();
@@ -588,7 +645,7 @@ fn run_worker(mut s: TxSetup, rx: Receiver<TxRequest>) {
             if batch.is_empty() {
                 continue;
             }
-            let bits = transmission_bits(c.mode, &c.cfg, &c.tx, &batch);
+            let seconds = tx_seconds(c.mode, &c.cfg, &c.tx, &batch);
             // Radios with a tunable TX LO follow the channel TX frequency between transmissions.
             if let Err(e) = s.sink.tune(freq) {
                 let n = batch.len() as u64;
@@ -596,15 +653,28 @@ fn run_worker(mut s: TxSetup, rx: Receiver<TxRequest>) {
                 note(&s, format!("TX tune failed: {e}"), true);
                 continue;
             }
-            let m = modulate(
+            let Some(m) = modulate_frames(
                 c.mode,
                 &c.cfg,
                 &c.tx,
-                &bits,
+                &batch,
                 s.sink.kind(),
                 s.sink.sample_rate(),
                 freq - s.sink.center(),
-            );
+            ) else {
+                c.shared
+                    .refused
+                    .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                note(
+                    &s,
+                    format!(
+                        "{} needs an IQ transmitter (SDR), not audio",
+                        c.mode.label()
+                    ),
+                    true,
+                );
+                continue;
+            };
             c.shared.active.store(true, Ordering::Relaxed);
             s.transmitting.store(true, Ordering::Relaxed);
             let r = (|| -> device::Result<()> {
@@ -623,7 +693,7 @@ fn run_worker(mut s: TxSetup, rx: Receiver<TxRequest>) {
                         .sent
                         .fetch_add(batch.len() as u64, Ordering::Relaxed);
                     tracing::info!(device = %s.device, channel = i, frames = batch.len(),
-                        seconds = format!("{:.2}", bits.len() as f64 / baud), freq, "transmitted");
+                        seconds = format!("{seconds:.2}"), freq, "transmitted");
                 }
                 Err(e) => note(&s, format!("TX error: {e}"), true),
             }
