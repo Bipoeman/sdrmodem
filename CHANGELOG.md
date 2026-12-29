@@ -8,6 +8,8 @@ real bench (Linux). macOS and Windows builds are tested by CI only, except where
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 ### Added
 - **Updates from GitHub Releases.** The GUI checks for a new release at startup (Help menu to
   turn it off, or set `SDRMODEM_NO_UPDATE_CHECK=1`), shows the release notes, and can install it:
@@ -126,7 +128,8 @@ First release.
 - rigctld-compatible server for Gpredict Doppler control.
 - Matches or beats Dire Wolf on its reference recordings; 18 real satellite recordings decode.
 
-[Unreleased]: https://github.com/Bipoeman/sdrmodem/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/Bipoeman/sdrmodem/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Bipoeman/sdrmodem/releases/tag/v0.2.0
 [0.1.9]: https://github.com/Bipoeman/sdrmodem/releases/tag/v0.1.9
 [0.1.8]: https://github.com/Bipoeman/sdrmodem/releases/tag/v0.1.8
 [0.1.7]: https://github.com/Bipoeman/sdrmodem/releases/tag/v0.1.7
